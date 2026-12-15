@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Модификация YAML, properties, Dockerfile и module-info.java",
+  "changes": [
+    {
+      "id": "yaml-compose-modify",
+      "action": "MODIFY",
+      "targetType": "YAML_FILE",
+      "filePath": "docker-compose.yaml",
+      "payload": {
+        "merge": {
+          "services": {
+            "postgres": {
+              "image": "postgres:16-alpine",
+              "environment": {
+                "POSTGRES_DB": "app"
+              }
+            }
+          }
+        },
+        "appendToList": {
+          "services.app.ports": ["8443:8443"]
+        }
+      }
+    },
+    {
+      "id": "yaml-app-modify",
+      "action": "MODIFY",
+      "targetType": "YAML_FILE",
+      "filePath": "src/main/resources/application.yaml",
+      "payload": {
+        "set": {
+          "server.port": 9090,
+          "/logging/level/com.demo.mod": "DEBUG"
+        },
+        "remove": ["spring.h2"]
+      }
+    },
+    {
+      "id": "props-modify",
+      "action": "MODIFY",
+      "targetType": "PROPERTIES_FILE",
+      "filePath": "src/main/resources/application.properties",
+      "payload": {
+        "set": {
+          "server.port": "9090",
+          "app.feature.enabled": "true"
+        },
+        "remove": ["app.legacy"]
+      }
+    },
+    {
+      "id": "dockerfile-modify",
+      "action": "MODIFY",
+      "targetType": "TEXT_FILE",
+      "filePath": "Dockerfile",
+      "payload": {
+        "replacements": [
+          {
+            "find": "FROM eclipse-temurin:21-jre",
+            "replace": "FROM eclipse-temurin:21-jre-alpine"
+          }
+        ],
+        "insertBefore": {
+          "anchor": "ENTRYPOINT",
+          "content": "ENV JAVA_OPTS=\"-Xmx512m\""
+        },
+        "append": "HEALTHCHECK CMD wget -qO- http://localhost:8080/actuator/health || exit 1\n"
+      }
+    },
+    {
+      "id": "module-modify",
+      "action": "MODIFY",
+      "targetType": "JAVA_MODULE",
+      "filePath": "src/main/java/module-info.java",
+      "payload": {
+        "addRequires": ["java.net.http"],
+        "addUses": ["com.demo.mod.Greeter"],
+        "addProvides": [
+          {
+            "service": "com.demo.mod.Greeter",
+            "with": ["com.demo.mod.impl.DefaultGreeter"]
+          }
+        ]
+      }
+    }
+  ]
+}

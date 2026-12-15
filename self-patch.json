@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Fix <init-block> handling in JavaCommentProcessor.resolveCallableOrInitializerBody",
+  "changes": [
+    {
+      "id": "fix-init-block-in-comment-processor-resolve-body",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
+      "target": {
+        "enclosingType": "JavaCommentProcessor",
+        "name": "resolveCallableOrInitializerBody",
+        "signature": "(TypeDeclaration<?>, TargetSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "MethodDeclaration md = javaPatchProcessor.findMethodPublic(owner, target.name, target.signature);",
+            "replace": "if (\"<init-block>\".equals(target.name)) {\n            List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, false);\n            int idx = target.index != null ? target.index : 0;\n            if (idx < 0 || idx >= inits.size()) {\n                throw new IllegalStateException(\"Instance initializer not found at index \" + idx);\n            }\n            return inits.get(idx).getBody();\n        }\n        MethodDeclaration md = javaPatchProcessor.findMethodPublic(owner, target.name, target.signature);",
+            "mustMatchOnce": true
+          }
+        ]
+      }
+    }
+  ]
+}

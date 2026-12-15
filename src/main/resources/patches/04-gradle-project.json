@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Создание и модификация Gradle-проекта",
+  "changes": [
+    {
+      "id": "gradle-create",
+      "action": "CREATE",
+      "targetType": "GRADLE_PROJECT",
+      "filePath": "build.gradle.kts",
+      "payload": {
+        "dsl": "KOTLIN",
+        "rootProjectName": "gradle-app",
+        "group": "com.demo",
+        "version": "0.1.0",
+        "javaVersion": "21",
+        "mainClass": "com.demo.GradleApp",
+        "dependencies": [
+          {
+            "configuration": "testImplementation",
+            "notation": "org.junit.jupiter:junit-jupiter:5.11.4"
+          }
+        ],
+        "gradleProperties": {
+          "org.gradle.caching": "true"
+        }
+      }
+    },
+    {
+      "id": "gradle-modify",
+      "action": "MODIFY",
+      "targetType": "GRADLE_PROJECT",
+      "filePath": "build.gradle.kts",
+      "payload": {
+        "addDependencies": [
+          {
+            "configuration": "implementation",
+            "group": "com.google.guava",
+            "name": "guava",
+            "version": "33.4.0-jre"
+          }
+        ],
+        "addModules": [":core"],
+        "setGradleProperties": {
+          "org.gradle.parallel": "true"
+        }
+      }
+    },
+    {
+      "id": "gradle-java-main",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/GradleApp.java",
+      "payload": {
+        "kind": "CLASS",
+        "packageName": "com.demo",
+        "name": "GradleApp",
+        "modifiers": ["public"],
+        "members": [
+          {
+            "memberType": "METHOD",
+            "modifiers": ["public", "static"],
+            "returnType": "String",
+            "name": "greeting",
+            "body": "{ return \"Gradle OK\"; }"
+          }
+        ]
+      }
+    }
+  ]
+}

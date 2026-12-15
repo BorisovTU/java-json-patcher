@@ -1,0 +1,210 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Модификация проекта вторым JSON-патчем",
+  "changes": [
+    {
+      "id": "mod-sql",
+      "action": "MODIFY",
+      "targetType": "SQL_FILE",
+      "filePath": "src/main/resources/db/migration/V1__init.sql",
+      "payload": {
+        "replacements": [
+          {
+            "find": "status VARCHAR(32) NOT NULL",
+            "replace": "status VARCHAR(32) NOT NULL,\n    discount DECIMAL(10,2) DEFAULT 0"
+          }
+        ],
+        "append": "CREATE INDEX idx_orders_status ON orders(status);\n"
+      }
+    },
+    {
+      "id": "mod-enum-const",
+      "action": "CREATE",
+      "targetType": "JAVA_ENUM_CONSTANT",
+      "filePath": "src/main/java/com/demo/OrderStatus.java",
+      "target": {
+        "enclosingType": "OrderStatus"
+      },
+      "placement": {
+        "strategy": "AFTER_MEMBER",
+        "anchor": "CREATED"
+      },
+      "payload": {
+        "name": "CANCELLED",
+        "arguments": ["\"cancelled\""]
+      }
+    },
+    {
+      "id": "mod-record-comp",
+      "action": "CREATE",
+      "targetType": "JAVA_RECORD_COMPONENT",
+      "filePath": "src/main/java/com/demo/OrderItem.java",
+      "target": {
+        "enclosingType": "OrderItem"
+      },
+      "placement": {
+        "strategy": "END"
+      },
+      "payload": {
+        "type": "double",
+        "name": "unitPrice"
+      }
+    },
+    {
+      "id": "mod-record-method",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/com/demo/OrderItem.java",
+      "target": {
+        "enclosingType": "OrderItem"
+      },
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "PUBLIC_METHODS"
+      },
+      "payload": {
+        "modifiers": ["public"],
+        "returnType": "double",
+        "name": "totalPrice",
+        "body": "{ return quantity * unitPrice; }"
+      }
+    },
+    {
+      "id": "mod-service-import",
+      "action": "CREATE",
+      "targetType": "JAVA_IMPORT",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "payload": {
+        "importName": "java.util.Objects"
+      }
+    },
+    {
+      "id": "mod-service-field",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "target": {
+        "enclosingType": "OrderService"
+      },
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "INSTANCE_FIELDS"
+      },
+      "payload": {
+        "modifiers": ["private", "final"],
+        "type": "String",
+        "name": "currency",
+        "initializer": "DEFAULT_CURRENCY"
+      }
+    },
+    {
+      "id": "mod-service-factory",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "target": {
+        "enclosingType": "OrderService"
+      },
+      "placement": {
+        "strategy": "AFTER_MEMBER",
+        "anchor": "OrderService(OrderStatus)"
+      },
+      "payload": {
+        "modifiers": ["public", "static"],
+        "returnType": "OrderService",
+        "name": "createDefault",
+        "body": "{ return new OrderService(OrderStatus.CREATED); }"
+      }
+    },
+    {
+      "id": "mod-service-param",
+      "action": "CREATE",
+      "targetType": "JAVA_PARAMETER",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "target": {
+        "enclosingType": "OrderService",
+        "name": "createSummary",
+        "signature": "(OrderItem)"
+      },
+      "placement": {
+        "strategy": "END"
+      },
+      "payload": {
+        "type": "boolean",
+        "name": "includePrice",
+        "finalModifier": true
+      }
+    },
+    {
+      "id": "mod-service-body",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "target": {
+        "enclosingType": "OrderService",
+        "name": "createSummary",
+        "signature": "(OrderItem, boolean)"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "return initialStatus.getLabel() + \":\" + item.sku() + \"x\" + item.quantity();",
+            "replace": "Objects.requireNonNull(item, \"item\");\nString base = initialStatus.getLabel() + \":\" + item.sku() + \"x\" + item.quantity();\nreturn includePrice ? base + \"=\" + item.totalPrice() + \" \" + currency : base;"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mod-service-nested",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "target": {
+        "enclosingType": "OrderService"
+      },
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "NESTED_PUBLIC_STATIC"
+      },
+      "payload": {
+        "kind": "CLASS",
+        "modifiers": ["public", "static", "final"],
+        "name": "AuditContext",
+        "members": [
+          {
+            "memberType": "FIELD",
+            "modifiers": ["private", "final"],
+            "type": "String",
+            "name": "actor"
+          },
+          {
+            "memberType": "CONSTRUCTOR",
+            "modifiers": ["public"],
+            "parameters": [
+              { "type": "String", "name": "actor" }
+            ],
+            "body": "{ this.actor = actor; }"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["public"],
+            "returnType": "String",
+            "name": "getActor",
+            "body": "{ return actor; }"
+          }
+        ]
+      }
+    },
+    {
+      "id": "del-service-method",
+      "action": "DELETE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "target": {
+        "enclosingType": "OrderService",
+        "name": "logAction",
+        "signature": "(String)"
+      }
+    }
+  ]
+}

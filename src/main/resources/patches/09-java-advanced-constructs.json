@@ -1,0 +1,144 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Продвинутые Java-конструкции: static import, generic-конструктор, instance initializer, несколько top-level типов и JAVA_STATEMENT",
+  "changes": [
+    {
+      "id": "create-base-task",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/adv2/BaseTask.java",
+      "payload": {
+        "kind": "CLASS",
+        "packageName": "com.adv2",
+        "imports": [
+          "static java.util.Objects.requireNonNull"
+        ],
+        "modifiers": ["public"],
+        "name": "BaseTask",
+        "javadoc": "Базовая задача.",
+        "members": [
+          {
+            "memberType": "FIELD",
+            "modifiers": ["private", "final"],
+            "type": "String",
+            "name": "name"
+          },
+          {
+            "memberType": "INITIALIZER",
+            "staticInitializer": false,
+            "body": "{ /* instance init */ }"
+          },
+          {
+            "memberType": "CONSTRUCTOR",
+            "modifiers": ["public"],
+            "typeParameters": ["T"],
+            "parameters": [
+              { "type": "T", "name": "source" }
+            ],
+            "body": "{ this.name = String.valueOf(requireNonNull(source)); }"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["public"],
+            "returnType": "String",
+            "name": "run",
+            "body": "{\n    return formatName();\n}"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["private"],
+            "returnType": "String",
+            "name": "formatName",
+            "body": "{\n    return \"task:\" + name;\n}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "add-second-toplevel",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/adv2/BaseTask.java",
+      "payload": {
+        "topLevel": true,
+        "ifNotExists": true,
+        "kind": "CLASS",
+        "name": "TaskHelper",
+        "members": [
+          {
+            "memberType": "METHOD",
+            "modifiers": ["static"],
+            "returnType": "String",
+            "name": "tag",
+            "body": "{ return \"v1\"; }"
+          }
+        ]
+      }
+    },
+    {
+      "id": "skip-duplicate-method",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/com/adv2/BaseTask.java",
+      "target": { "enclosingType": "BaseTask" },
+      "payload": {
+        "ifNotExists": true,
+        "modifiers": ["public"],
+        "returnType": "String",
+        "name": "run",
+        "body": "{ return \"should-be-skipped\"; }"
+      }
+    },
+    {
+      "id": "stmt-insert-before",
+      "action": "MODIFY",
+      "targetType": "JAVA_STATEMENT",
+      "filePath": "src/main/java/com/adv2/BaseTask.java",
+      "target": { "enclosingType": "BaseTask", "name": "run", "signature": "()" },
+      "payload": {
+        "operation": "INSERT_BEFORE",
+        "statementMatch": "return formatName()",
+        "code": "String prefix = TaskHelper.tag();"
+      }
+    },
+    {
+      "id": "stmt-replace",
+      "action": "MODIFY",
+      "targetType": "JAVA_STATEMENT",
+      "filePath": "src/main/java/com/adv2/BaseTask.java",
+      "target": { "enclosingType": "BaseTask", "name": "run", "signature": "()" },
+      "payload": {
+        "operation": "REPLACE",
+        "statementMatch": "return formatName()",
+        "code": "return prefix + \":\" + formatName();"
+      }
+    },
+    {
+      "id": "stmt-wrap-try-catch",
+      "action": "MODIFY",
+      "targetType": "JAVA_STATEMENT",
+      "filePath": "src/main/java/com/adv2/BaseTask.java",
+      "target": { "enclosingType": "BaseTask", "name": "run", "signature": "()" },
+      "payload": {
+        "operation": "WRAP_TRY_CATCH",
+        "statementMatch": "return prefix",
+        "catchTypes": ["RuntimeException"],
+        "catchVariable": "ex",
+        "catchBody": "{ throw new IllegalStateException(ex); }"
+      }
+    },
+    {
+      "id": "stmt-comment",
+      "action": "CREATE",
+      "targetType": "JAVA_COMMENT",
+      "filePath": "src/main/java/com/adv2/BaseTask.java",
+      "target": { "enclosingType": "BaseTask", "name": "run", "signature": "()" },
+      "payload": {
+        "scope": "STATEMENT",
+        "kind": "LINE",
+        "statementMatch": "return prefix",
+        "text": "Формируем результат задачи"
+      }
+    }
+  ]
+}

@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Создание базового проекта (SQL, enum, record, class)",
+  "changes": [
+    {
+      "id": "init-sql",
+      "action": "CREATE",
+      "targetType": "SQL_FILE",
+      "filePath": "src/main/resources/db/migration/V1__init.sql",
+      "payload": {
+        "content": "CREATE TABLE orders (\n    id BIGINT PRIMARY KEY,\n    status VARCHAR(32) NOT NULL\n);\n"
+      }
+    },
+    {
+      "id": "init-enum",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/OrderStatus.java",
+      "payload": {
+        "kind": "ENUM",
+        "packageName": "com.demo",
+        "name": "OrderStatus",
+        "modifiers": ["public"],
+        "enumConstants": [
+          { "name": "CREATED", "arguments": ["\"created\""] },
+          { "name": "PAID", "arguments": ["\"paid\""] }
+        ],
+        "members": [
+          {
+            "memberType": "FIELD",
+            "modifiers": ["private", "final"],
+            "type": "String",
+            "name": "label"
+          },
+          {
+            "memberType": "CONSTRUCTOR",
+            "modifiers": ["private"],
+            "parameters": [
+              { "type": "String", "name": "label" }
+            ],
+            "body": "{ this.label = label; }"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["public"],
+            "returnType": "String",
+            "name": "getLabel",
+            "body": "{ return label; }"
+          }
+        ]
+      }
+    },
+    {
+      "id": "init-record",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/OrderItem.java",
+      "payload": {
+        "kind": "RECORD",
+        "packageName": "com.demo",
+        "imports": ["java.io.Serializable"],
+        "name": "OrderItem",
+        "modifiers": ["public"],
+        "implementsTypes": ["Serializable"],
+        "recordComponents": [
+          { "type": "String", "name": "sku" },
+          { "type": "int", "name": "quantity" }
+        ],
+        "members": [
+          {
+            "memberType": "FIELD",
+            "modifiers": ["private", "static", "final"],
+            "type": "long",
+            "name": "serialVersionUID",
+            "initializer": "1L"
+          },
+          {
+            "memberType": "COMPACT_CONSTRUCTOR",
+            "modifiers": ["public"],
+            "body": "{\n    if (sku == null || sku.isBlank()) throw new IllegalArgumentException(\"sku is blank\");\n    if (quantity <= 0) throw new IllegalArgumentException(\"quantity must be > 0\");\n}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "init-service",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/OrderService.java",
+      "payload": {
+        "kind": "CLASS",
+        "packageName": "com.demo",
+        "name": "OrderService",
+        "modifiers": ["public"],
+        "members": [
+          {
+            "memberType": "FIELD",
+            "modifiers": ["public", "static", "final"],
+            "type": "String",
+            "name": "DEFAULT_CURRENCY",
+            "initializer": "\"USD\""
+          },
+          {
+            "memberType": "FIELD",
+            "modifiers": ["private", "final"],
+            "type": "OrderStatus",
+            "name": "initialStatus"
+          },
+          {
+            "memberType": "CONSTRUCTOR",
+            "modifiers": ["public"],
+            "parameters": [
+              { "type": "OrderStatus", "name": "initialStatus" }
+            ],
+            "body": "{ this.initialStatus = initialStatus; }"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["public"],
+            "returnType": "String",
+            "name": "createSummary",
+            "parameters": [
+              { "type": "OrderItem", "name": "item" }
+            ],
+            "body": "{ return initialStatus.getLabel() + \":\" + item.sku() + \"x\" + item.quantity(); }"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["private"],
+            "returnType": "void",
+            "name": "logAction",
+            "parameters": [
+              { "type": "String", "name": "action" }
+            ],
+            "body": "{ System.out.println(action); }"
+          }
+        ]
+      }
+    }
+  ]
+}

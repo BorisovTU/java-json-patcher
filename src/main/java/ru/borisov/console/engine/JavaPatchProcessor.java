@@ -1,0 +1,1663 @@
+package ru.borisov.console.engine;
+
+import com.github.javaparser.Range;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Modifier;
+import com.github.javaparser.ast.NodeList;
+import com.github.javaparser.ast.PackageDeclaration;
+import com.github.javaparser.ast.body.*;
+import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt;
+import com.github.javaparser.ast.stmt.LocalRecordDeclarationStmt;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import com.github.javaparser.ast.type.ReferenceType;
+import com.github.javaparser.ast.type.TypeParameter;
+import com.github.javaparser.printer.DefaultPrettyPrinter;
+import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
+import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
+import com.github.javaparser.printer.configuration.Indentation;
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
+import ru.borisov.console.model.PatchModels.*;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+public class JavaPatchProcessor {
+
+    public record MemberContainer(String label, TypeDeclaration<?> typeDeclaration, NodeList<BodyDeclaration<?>> members) {
+    }
+
+    private static final List<String> SOURCE_ROOT_MARKERS = List.of("src/main/java", "src/test/java", "src/main/kotlin", "src/test/kotlin", "src", "java");
+
+    private final AstHelper ast;
+
+    private final PlacementResolver placementResolver;
+
+    private final ProjectReferenceUpdater referenceUpdater;
+
+    private final DefaultPrettyPrinter printer;
+
+    public JavaPatchProcessor(AstHelper ast, PlacementResolver placementResolver) {
+        this(ast, placementResolver, new ProjectReferenceUpdater(ast));
+    }
+
+    public JavaPatchProcessor(AstHelper ast, PlacementResolver placementResolver, ProjectReferenceUpdater referenceUpdater) {
+        this.ast = ast;
+        this.placementResolver = placementResolver;
+        this.referenceUpdater = referenceUpdater;
+        DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
+        cfg.addOption(new DefaultConfigurationOption(DefaultPrinterConfiguration.ConfigOption.INDENTATION, new Indentation(Indentation.IndentType.SPACES, 4)));
+        this.printer = new DefaultPrettyPrinter(cfg);
+    }
+
+    public String apply(Path file, ChangeOperation op, ProjectWorkspace workspace) throws IOException {
+        return apply(null, file, op, workspace);
+    }
+
+    public String apply(Path projectRoot, Path file, ChangeOperation op, ProjectWorkspace workspace) throws IOException {
+        Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
+        TargetSpec target = op.target != null ? op.target : new TargetSpec();
+        if (op.targetType == TargetType.JAVA_TYPE && isTopLevelFileOp(target, op.action, file, payload, workspace)) {
+            return handleTopLevelType(file, op, payload, workspace);
+        }
+        if (!workspace.exists(file)) {
+            throw new IllegalStateException("Java file does not exist: " + file);
+        }
+        String source = workspace.readString(file);
+        String originalFileNameNoExt = stripJavaExtension(file);
+        boolean preserveFormatting = Boolean.TRUE.equals(ast.asBoolean(payload.get("preserveFormatting")));
+        String fallbackWarning = null;
+        if (preserveFormatting) {
+            try {
+                CompilationUnit lppCu = ast.parseCompilationUnit(source, file.toString());
+                LexicalPreservingPrinter.setup(lppCu);
+                String oldPkg = lppCu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
+                String oldPrimaryName = findPrimaryTypeName(lppCu, originalFileNameNoExt);
+                String summary = dispatchOperation(lppCu, op, target, payload, source);
+                applyFinalUnitTransforms(lppCu, payload);
+                lppCu.findAll(TypeDeclaration.class).forEach(ast::validateJavaTypeConstraints);
+                String rendered = LexicalPreservingPrinter.print(lppCu);
+                ast.parseCompilationUnit(rendered, file + " (LPP verification)");
+                String newPrimaryName = resolveNewPrimaryTypeName(lppCu, op, target, payload, oldPrimaryName, originalFileNameNoExt);
+                Path targetPath = computeTargetPath(file, lppCu, payload, oldPkg, newPrimaryName, originalFileNameNoExt);
+                workspace.move(file, targetPath, rendered);
+                summary = maybeUpdateProjectReferences(projectRoot, workspace, payload, oldPkg, oldPrimaryName, lppCu, newPrimaryName, summary);
+                return summary;
+            } catch (RuntimeException ex) {
+                fallbackWarning = " [warning: LexicalPreservingPrinter fallback to DefaultPrettyPrinter: " + ex.getMessage() + "]";
+            }
+        }
+        CompilationUnit cu = ast.parseCompilationUnit(source, file.toString());
+        String oldPkg = cu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
+        String oldPrimaryName = findPrimaryTypeName(cu, originalFileNameNoExt);
+        String summary = dispatchOperation(cu, op, target, payload, source);
+        applyFinalUnitTransforms(cu, payload);
+        cu.findAll(TypeDeclaration.class).forEach(ast::validateJavaTypeConstraints);
+        String rendered = printer.print(cu);
+        String newPrimaryName = resolveNewPrimaryTypeName(cu, op, target, payload, oldPrimaryName, originalFileNameNoExt);
+        Path targetPath = computeTargetPath(file, cu, payload, oldPkg, newPrimaryName, originalFileNameNoExt);
+        workspace.move(file, targetPath, rendered);
+        summary = maybeUpdateProjectReferences(projectRoot, workspace, payload, oldPkg, oldPrimaryName, cu, newPrimaryName, summary);
+        return fallbackWarning == null ? summary : summary + fallbackWarning;
+    }
+
+    private String maybeUpdateProjectReferences(Path projectRoot, ProjectWorkspace workspace, Map<String, Object> payload, String oldPkg, String oldPrimaryName, CompilationUnit cu, String newPrimaryName, String summary) throws IOException {
+        if (projectRoot == null || referenceUpdater == null || Boolean.FALSE.equals(ast.asBoolean(payload.get("updateReferences")))) {
+            return summary;
+        }
+        if (oldPrimaryName == null || newPrimaryName == null) {
+            return summary;
+        }
+        String newPkg = cu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
+        String oldFqn = oldPkg.isBlank() ? oldPrimaryName : oldPkg + "." + oldPrimaryName;
+        String newFqn = newPkg.isBlank() ? newPrimaryName : newPkg + "." + newPrimaryName;
+        if (oldFqn.equals(newFqn)) {
+            return summary;
+        }
+        List<Path> updated = referenceUpdater.updateReferences(projectRoot, workspace, oldFqn, newFqn);
+        if (updated.isEmpty()) {
+            return summary;
+        }
+        return summary + " (updated references in " + updated.size() + " file(s))";
+    }
+
+    private String dispatchOperation(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload, String source) {
+        return switch(op.targetType) {
+            case JAVA_IMPORT ->
+                handleImport(cu, op.action, payload);
+            case JAVA_TYPE ->
+                handleNestedOrExistingType(cu, op, target, payload);
+            case JAVA_FIELD ->
+                handleField(cu, op, target, payload);
+            case JAVA_RECORD_COMPONENT ->
+                handleRecordComponent(cu, op, target, payload);
+            case JAVA_ENUM_CONSTANT ->
+                handleEnumConstant(cu, op, target, payload);
+            case JAVA_ANNOTATION_MEMBER ->
+                handleAnnotationMember(cu, op, target, payload);
+            case JAVA_INITIALIZER ->
+                handleInitializer(cu, op, target, payload, source);
+            case JAVA_CONSTRUCTOR ->
+                handleConstructor(cu, op, target, payload, source);
+            case JAVA_METHOD ->
+                handleMethod(cu, op, target, payload, source);
+            case JAVA_PARAMETER ->
+                handleParameter(cu, op, target, payload);
+            case JAVA_LOCAL_VARIABLE ->
+                handleLocalVariable(cu, op, target, payload);
+            case JAVA_CATCH_CLAUSE ->
+                handleCatchClause(cu, op, target, payload);
+            case JAVA_SWITCH_ENTRY ->
+                handleSwitchEntry(cu, op, target, payload);
+            case JAVA_LAMBDA ->
+                handleLambda(cu, op, target, payload);
+            case JAVA_LOCAL_TYPE ->
+                handleLocalType(cu, op, target, payload);
+            default ->
+                throw new UnsupportedOperationException("Unsupported Java targetType: " + op.targetType);
+        };
+    }
+
+    private void applyFinalUnitTransforms(CompilationUnit cu, Map<String, Object> payload) {
+        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeUnusedImports")))) {
+            ast.removeUnusedImports(cu);
+        }
+        if (payload.containsKey("moveToPackage")) {
+            String newPkg = ast.asString(payload.get("moveToPackage"));
+            if (newPkg == null || newPkg.isBlank()) {
+                cu.removePackageDeclaration();
+            } else {
+                cu.setPackageDeclaration(newPkg);
+            }
+        }
+    }
+
+    private String stripJavaExtension(Path file) {
+        String name = file.getFileName() != null ? file.getFileName().toString() : "";
+        return name.endsWith(".java") ? name.substring(0, name.length() - ".java".length()) : name;
+    }
+
+    private String findPrimaryTypeName(CompilationUnit cu, String fileNameNoExt) {
+        for (TypeDeclaration<?> td : cu.getTypes()) {
+            if (td.getNameAsString().equals(fileNameNoExt)) {
+                return td.getNameAsString();
+            }
+        }
+        if (cu.getTypes().size() == 1) {
+            return cu.getTypes().get(0).getNameAsString();
+        }
+        return cu.getPrimaryType().map(TypeDeclaration::getNameAsString).orElse(null);
+    }
+
+    private String resolveNewPrimaryTypeName(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload, String oldPrimaryName, String fileNameNoExt) {
+        String newName = ast.asString(payload.get("newName"));
+        if (op.targetType == TargetType.JAVA_TYPE && op.action == ActionType.MODIFY && newName != null && !newName.isBlank() && !hasNestedTarget(target)) {
+            boolean wasPrimary = oldPrimaryName != null && oldPrimaryName.equals(fileNameNoExt);
+            boolean singleType = cu.getTypes().size() == 1 && cu.getTypes().get(0).getNameAsString().equals(newName);
+            boolean topMatch = Objects.equals(target.name, oldPrimaryName) || Objects.equals(target.enclosingType, oldPrimaryName) || ((target.name == null || target.name.isBlank()) && (target.enclosingType == null || target.enclosingType.isBlank()));
+            if ((wasPrimary && topMatch) || singleType) {
+                return newName;
+            }
+        }
+        return oldPrimaryName;
+    }
+
+    private Path computeTargetPath(Path originalFile, CompilationUnit cu, Map<String, Object> payload, String oldPkg, String newPrimaryName, String originalFileNameNoExt) {
+        Path targetFile = originalFile;
+        if (payload.containsKey("moveToPackage")) {
+            String newPkg = ast.asString(payload.get("moveToPackage"));
+            targetFile = resolveMovedPackagePath(targetFile, oldPkg, newPkg != null ? newPkg.trim() : "");
+        }
+        String newName = ast.asString(payload.get("newName"));
+        if (newName != null && !newName.isBlank()) {
+            boolean isPrimaryRenamed = newName.equals(newPrimaryName) && !newName.equals(originalFileNameNoExt);
+            boolean singleTypeRenamed = cu.getTypes().size() == 1 && cu.getTypes().get(0).getNameAsString().equals(newName);
+            if ((isPrimaryRenamed || singleTypeRenamed) && originalFile.getFileName().toString().endsWith(".java")) {
+                targetFile = targetFile.resolveSibling(newName + ".java");
+            }
+        }
+        return targetFile;
+    }
+
+    private Path resolveMovedPackagePath(Path file, String oldPkg, String newPkg) {
+        Path dir = file.getParent();
+        if (dir == null)
+            return file;
+        Path sourceRoot = null;
+        if (oldPkg != null && !oldPkg.isBlank()) {
+            String[] segments = oldPkg.split("\\.");
+            Path candidate = dir;
+            boolean matchedAll = true;
+            for (int i = segments.length - 1; i >= 0; i--) {
+                if (candidate == null || candidate.getFileName() == null || !candidate.getFileName().toString().equals(segments[i])) {
+                    matchedAll = false;
+                    break;
+                }
+                candidate = candidate.getParent();
+            }
+            if (matchedAll && candidate != null) {
+                sourceRoot = candidate;
+            }
+        }
+        if (sourceRoot == null) {
+            sourceRoot = findSourceRoot(dir);
+        }
+        if (sourceRoot == null) {
+            sourceRoot = dir;
+        }
+        Path newDir = (newPkg == null || newPkg.isBlank()) ? sourceRoot : sourceRoot.resolve(newPkg.replace('.', '/'));
+        return newDir.resolve(file.getFileName());
+    }
+
+    private Path findSourceRoot(Path dir) {
+        String norm = dir.toString().replace('\\', '/');
+        for (String marker : SOURCE_ROOT_MARKERS) {
+            String token = "/" + marker;
+            int idx = norm.lastIndexOf(token);
+            if (idx >= 0) {
+                int end = idx + token.length();
+                if (end == norm.length() || norm.charAt(end) == '/') {
+                    return Path.of(norm.substring(0, end));
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean hasNestedTarget(TargetSpec target) {
+        return (target.enumConstant != null && !target.enumConstant.isBlank()) || (target.localType != null && !target.localType.isBlank()) || target.anonymousClassIndex != null;
+    }
+
+    private boolean isTopLevelFileOp(TargetSpec target, ActionType action, Path file, Map<String, Object> payload, ProjectWorkspace workspace) {
+        if ((target.enclosingType != null && !target.enclosingType.isBlank()) || hasNestedTarget(target)) {
+            return false;
+        }
+        if (action == ActionType.CREATE) {
+            if (Boolean.TRUE.equals(ast.asBoolean(payload.get("topLevel"))) && workspace.exists(file)) {
+                return Boolean.TRUE.equals(ast.asBoolean(payload.get("overwrite")));
+            }
+            return !workspace.exists(file) || Boolean.TRUE.equals(ast.asBoolean(payload.get("overwrite")));
+        }
+        return action == ActionType.DELETE && (target.name == null || target.name.isBlank());
+    }
+
+    private String handleTopLevelType(Path file, ChangeOperation op, Map<String, Object> payload, ProjectWorkspace workspace) {
+        if (op.action == ActionType.DELETE) {
+            if (!workspace.exists(file)) {
+                throw new IllegalStateException("Java file not found for deletion: " + file);
+            }
+            workspace.delete(file);
+            return "DELETED Java file: " + op.filePath;
+        }
+        boolean overwrite = Boolean.TRUE.equals(ast.asBoolean(payload.get("overwrite")));
+        if (workspace.exists(file) && !overwrite) {
+            throw new IllegalStateException("Java file already exists (overwrite=false): " + file);
+        }
+        CompilationUnit cu = new CompilationUnit();
+        String pkg = ast.asString(payload.get("packageName"));
+        if (pkg != null && !pkg.isBlank()) {
+            cu.setPackageDeclaration(pkg);
+        }
+        for (ImportSpec imp : ast.parseImportSpecs(payload.get("imports"))) {
+            addImportIfAbsent(cu, imp.name, imp.isStatic, imp.wildcard, imp.isModule);
+        }
+        TypeDeclaration<?> typeDecl = buildTypeDeclaration(payload);
+        cu.addType(typeDecl);
+        ast.validateJavaTypeConstraints(typeDecl);
+        workspace.writeString(file, printer.print(cu));
+        return "CREATED Java " + typeKindLabel(typeDecl) + " file: " + op.filePath;
+    }
+
+    private String handleImport(CompilationUnit cu, ActionType action, Map<String, Object> payload) {
+        if (action == ActionType.DELETE && Boolean.TRUE.equals(ast.asBoolean(payload.get("removeUnused")))) {
+            int before = cu.getImports().size();
+            ast.removeUnusedImports(cu);
+            int removed = before - cu.getImports().size();
+            return "REMOVED " + removed + " unused imports";
+        }
+        String importName = ast.asString(payload.get("importName"));
+        if (importName == null || importName.isBlank()) {
+            throw new IllegalArgumentException("JAVA_IMPORT requires payload.importName");
+        }
+        String trimmed = importName.trim();
+        if (trimmed.startsWith("import ")) {
+            trimmed = trimmed.substring("import ".length()).trim();
+        }
+        if (trimmed.endsWith(";")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
+        }
+        boolean isStatic = Boolean.TRUE.equals(ast.asBoolean(payload.get("isStatic")));
+        if (trimmed.startsWith("static ")) {
+            isStatic = true;
+            trimmed = trimmed.substring("static ".length()).trim();
+        }
+        boolean isModule = Boolean.TRUE.equals(ast.asBoolean(payload.get("isModule")));
+        if (trimmed.startsWith("module ")) {
+            isModule = true;
+            trimmed = trimmed.substring("module ".length()).trim();
+        }
+        boolean wildcard = Boolean.TRUE.equals(ast.asBoolean(payload.get("wildcard"))) || trimmed.endsWith(".*");
+        if (isModule && (isStatic || wildcard)) {
+            throw new IllegalArgumentException("Module import cannot be static or wildcard: " + importName);
+        }
+        String cleanName = trimmed.endsWith(".*") ? trimmed.substring(0, trimmed.length() - 2) : trimmed;
+        if (action == ActionType.CREATE) {
+            addImportIfAbsent(cu, cleanName, isStatic, wildcard, isModule);
+            String prefix = isModule ? "module " : (isStatic ? "static " : "");
+            return "ADDED import " + prefix + cleanName + (wildcard ? ".*" : "");
+        } else if (action == ActionType.DELETE) {
+            boolean finalIsStatic = isStatic;
+            boolean finalIsModule = isModule;
+            boolean removed = cu.getImports().removeIf(i -> i.getNameAsString().equals(cleanName) && i.isStatic() == finalIsStatic && i.isAsterisk() == wildcard && i.isModule() == finalIsModule);
+            if (!removed) {
+                throw new IllegalStateException("Import not found: " + importName);
+            }
+            return "DELETED import " + importName;
+        }
+        throw new UnsupportedOperationException("JAVA_IMPORT supports only CREATE or DELETE");
+    }
+
+    private void addImportIfAbsent(CompilationUnit cu, String rawName, boolean isStatic, boolean wildcard, boolean isModule) {
+        String clean = rawName.endsWith(".*") ? rawName.substring(0, rawName.length() - 2) : rawName;
+        boolean exists = cu.getImports().stream().anyMatch(i -> i.getNameAsString().equals(clean) && i.isStatic() == isStatic && i.isAsterisk() == wildcard && i.isModule() == isModule);
+        if (!exists) {
+            cu.addImport(clean, isStatic, wildcard, isModule);
+        }
+    }
+
+    private String handleNestedOrExistingType(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        switch(op.action) {
+            case CREATE ->
+                {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("topLevel"))) && (target.enclosingType == null || target.enclosingType.isBlank()) && !hasNestedTarget(target)) {
+                        TypeDeclaration<?> extraTop = buildTypeDeclaration(payload);
+                        boolean exists = cu.getTypes().stream().anyMatch(t -> t.getNameAsString().equals(extraTop.getNameAsString()));
+                        if (exists) {
+                            if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                                return "SKIPPED existing top-level type " + extraTop.getNameAsString();
+                            }
+                            throw new IllegalStateException("Top-level type already exists: " + extraTop.getNameAsString());
+                        }
+                        cu.addType(extraTop);
+                        return "CREATED top-level " + typeKindLabel(extraTop) + " " + extraTop.getNameAsString();
+                    }
+                    MemberContainer owner = resolveMemberContainer(cu, target);
+                    TypeDeclaration<?> nested = buildTypeDeclaration(payload);
+                    boolean exists = owner.members().stream().anyMatch(m -> m instanceof TypeDeclaration<?> td && td.getNameAsString().equals(nested.getNameAsString()));
+                    if (exists) {
+                        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing nested type " + nested.getNameAsString();
+                        }
+                        throw new IllegalStateException("Nested type already exists: " + nested.getNameAsString() + " in " + owner.label());
+                    }
+                    placementResolver.insertMember(owner.members(), nested, op.placement);
+                    return "CREATED nested " + typeKindLabel(nested) + " " + nested.getNameAsString() + " in " + owner.label();
+                }
+            case MODIFY ->
+                {
+                    TypeDeclaration<?> typeDecl = resolveTargetTypeForModifyOrDelete(cu, target);
+                    modifyTypeDeclaration(typeDecl, payload);
+                    return "MODIFIED type " + typeDecl.getNameAsString();
+                }
+            case DELETE ->
+                {
+                    TypeDeclaration<?> typeDecl = resolveTargetTypeForModifyOrDelete(cu, target);
+                    if (!typeDecl.remove()) {
+                        throw new IllegalStateException("Failed to remove type: " + typeDecl.getNameAsString());
+                    }
+                    return "DELETED type " + typeDecl.getNameAsString();
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private String handleField(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        switch(op.action) {
+            case CREATE ->
+                {
+                    String type = ast.asString(payload.get("type"));
+                    String name = ast.asString(payload.get("name"));
+                    if (type == null || name == null) {
+                        throw new IllegalArgumentException("JAVA_FIELD CREATE requires 'type' and 'name'");
+                    }
+                    boolean exists = hasField(owner.members(), name);
+                    if (exists) {
+                        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing field " + name + " in " + owner.label();
+                        }
+                        throw new IllegalStateException("Field '" + name + "' already exists in " + owner.label());
+                    }
+                    VariableDeclarator vd = new VariableDeclarator(ast.parseType(type), name);
+                    String init = ast.asString(payload.get("initializer"));
+                    if (init != null && !init.isBlank()) {
+                        vd.setInitializer(ast.parseInitializerExpression(init));
+                    }
+                    FieldDeclaration fd = new FieldDeclaration(new NodeList<>(), vd);
+                    ast.setModifiers(fd, ast.asStringList(payload.get("modifiers")));
+                    ast.setAnnotations(fd, ast.asStringList(payload.get("annotations")));
+                    if (payload.containsKey("javadoc")) {
+                        ast.applyJavadoc(fd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                    }
+                    if (owner.typeDeclaration() instanceof RecordDeclaration && !fd.isStatic()) {
+                        throw new IllegalArgumentException("Cannot add non-static field '" + name + "' to record " + owner.label() + "; use JAVA_RECORD_COMPONENT instead");
+                    }
+                    placementResolver.insertMember(owner.members(), fd, op.placement);
+                    return "CREATED field " + name + " in " + owner.label();
+                }
+            case MODIFY ->
+                {
+                    String fieldName = Objects.requireNonNull(target.name, "JAVA_FIELD MODIFY requires target.name");
+                    FieldDeclaration fd = findField(owner.members(), owner.label(), fieldName);
+                    VariableDeclarator vd = fd.getVariables().stream().filter(v -> v.getNameAsString().equals(fieldName)).findFirst().orElseThrow();
+                    boolean needsSplit = fd.getVariables().size() > 1 && (payload.containsKey("type") || payload.containsKey("modifiers") || payload.containsKey("addModifiers") || payload.containsKey("removeModifiers") || payload.containsKey("annotations") || payload.containsKey("addAnnotations") || payload.containsKey("removeAnnotations") || payload.containsKey("javadoc"));
+                    if (needsSplit) {
+                        fd = splitVariableIntoOwnField(owner.members(), fd, vd);
+                        vd = fd.getVariable(0);
+                    }
+                    if (payload.containsKey("newName"))
+                        vd.setName(ast.asString(payload.get("newName")));
+                    if (payload.containsKey("type"))
+                        vd.setType(ast.parseType(ast.asString(payload.get("type"))));
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeInitializer")))) {
+                        vd.removeInitializer();
+                    } else if (payload.containsKey("initializer")) {
+                        vd.setInitializer(ast.parseInitializerExpression(ast.asString(payload.get("initializer"))));
+                    }
+                    ast.updateModifiers(fd, payload.containsKey("modifiers") ? ast.asStringList(payload.get("modifiers")) : null, ast.asStringList(payload.get("addModifiers")), ast.asStringList(payload.get("removeModifiers")));
+                    ast.updateAnnotations(fd, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+                    if (payload.containsKey("javadoc")) {
+                        ast.applyJavadoc(fd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                    }
+                    return "MODIFIED field " + fieldName + " in " + owner.label();
+                }
+            case DELETE ->
+                {
+                    String fieldName = Objects.requireNonNull(target.name, "JAVA_FIELD DELETE requires target.name");
+                    FieldDeclaration fd = findField(owner.members(), owner.label(), fieldName);
+                    if (fd.getVariables().size() == 1) {
+                        fd.remove();
+                    } else {
+                        fd.getVariables().removeIf(v -> v.getNameAsString().equals(fieldName));
+                    }
+                    return "DELETED field " + fieldName + " in " + owner.label();
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private FieldDeclaration splitVariableIntoOwnField(NodeList<BodyDeclaration<?>> members, FieldDeclaration original, VariableDeclarator targetVar) {
+        NodeList<Modifier> mods = new NodeList<>();
+        original.getModifiers().forEach(m -> mods.add(m.clone()));
+        VariableDeclarator clonedVar = targetVar.clone();
+        original.getVariables().remove(targetVar);
+        FieldDeclaration isolated = new FieldDeclaration(mods, clonedVar);
+        for (AnnotationExpr ann : original.getAnnotations()) {
+            isolated.addAnnotation(ann.clone());
+        }
+        original.getComment().ifPresent(c -> isolated.setComment(c.clone()));
+        int idx = members.indexOf(original);
+        members.add(idx + 1, isolated);
+        return isolated;
+    }
+
+    private String handleRecordComponent(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        TypeDeclaration<?> owner = resolveRecordOrLocalRecord(cu, target);
+        if (!(owner instanceof RecordDeclaration rd)) {
+            throw new IllegalArgumentException(owner.getNameAsString() + " is not a record");
+        }
+        NodeList<Parameter> components = rd.getParameters();
+        switch(op.action) {
+            case CREATE ->
+                {
+                    ParameterSpec spec = ast.convertPayload(payload, ParameterSpec.class);
+                    boolean exists = components.stream().anyMatch(c -> c.getNameAsString().equals(spec.name));
+                    if (exists) {
+                        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing record component " + spec.name + " in " + rd.getNameAsString();
+                        }
+                        throw new IllegalStateException("Record component already exists: " + spec.name);
+                    }
+                    Parameter p = ast.buildParameter(spec);
+                    placementResolver.insertByName(components, p, op.placement, Parameter::getNameAsString);
+                    return "CREATED record component " + p.getNameAsString() + " in " + rd.getNameAsString();
+                }
+            case MODIFY ->
+                {
+                    Parameter p = findParameter(components, target.name, target.index);
+                    modifyParameterNode(p, payload);
+                    return "MODIFIED record component " + p.getNameAsString() + " in " + rd.getNameAsString();
+                }
+            case DELETE ->
+                {
+                    Parameter p = findParameter(components, target.name, target.index);
+                    components.remove(p);
+                    return "DELETED record component " + p.getNameAsString() + " in " + rd.getNameAsString();
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private TypeDeclaration<?> resolveRecordOrLocalRecord(CompilationUnit cu, TargetSpec target) {
+        if (target.localType != null && !target.localType.isBlank()) {
+            return resolveMemberContainer(cu, target).typeDeclaration();
+        }
+        return resolveType(cu, target.enclosingType);
+    }
+
+    private String handleEnumConstant(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        TypeDeclaration<?> owner = resolveType(cu, target.enclosingType);
+        if (!(owner instanceof EnumDeclaration ed)) {
+            throw new IllegalArgumentException(owner.getNameAsString() + " is not an enum");
+        }
+        NodeList<EnumConstantDeclaration> entries = ed.getEntries();
+        switch(op.action) {
+            case CREATE ->
+                {
+                    EnumConstantSpec spec = ast.convertPayload(payload, EnumConstantSpec.class);
+                    boolean exists = entries.stream().anyMatch(e -> e.getNameAsString().equals(spec.name));
+                    if (exists) {
+                        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing enum constant " + spec.name + " in " + ed.getNameAsString();
+                        }
+                        throw new IllegalStateException("Enum constant already exists: " + spec.name);
+                    }
+                    EnumConstantDeclaration ec = ast.buildEnumConstant(spec);
+                    placementResolver.insertByName(entries, ec, op.placement, EnumConstantDeclaration::getNameAsString);
+                    return "CREATED enum constant " + ec.getNameAsString() + " in " + ed.getNameAsString();
+                }
+            case MODIFY ->
+                {
+                    String constName = Objects.requireNonNull(target.name, "JAVA_ENUM_CONSTANT MODIFY requires target.name");
+                    EnumConstantDeclaration ec = entries.stream().filter(e -> e.getNameAsString().equals(constName)).findFirst().orElseThrow(() -> new IllegalStateException("Enum constant not found: " + constName));
+                    if (payload.containsKey("newName")) {
+                        ec.setName(ast.asString(payload.get("newName")));
+                    }
+                    if (payload.containsKey("arguments")) {
+                        ec.getArguments().clear();
+                        for (String arg : ast.asStringList(payload.get("arguments"))) {
+                            ec.getArguments().add(ast.parseExpression(arg));
+                        }
+                    }
+                    ast.updateAnnotations(ec, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+                    if (payload.containsKey("classBody")) {
+                        ec.getClassBody().clear();
+                        String classBody = ast.asString(payload.get("classBody"));
+                        if (classBody != null && !classBody.isBlank()) {
+                            EnumConstantSpec tmp = new EnumConstantSpec();
+                            tmp.name = ec.getNameAsString();
+                            tmp.classBody = classBody;
+                            ec.getClassBody().addAll(ast.buildEnumConstant(tmp).getClassBody());
+                        }
+                    }
+                    if (payload.containsKey("javadoc")) {
+                        ast.applyJavadoc(ec, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                    }
+                    return "MODIFIED enum constant " + constName + " in " + ed.getNameAsString();
+                }
+            case DELETE ->
+                {
+                    String constName = Objects.requireNonNull(target.name, "JAVA_ENUM_CONSTANT DELETE requires target.name");
+                    boolean removed = entries.removeIf(e -> e.getNameAsString().equals(constName));
+                    if (!removed)
+                        throw new IllegalStateException("Enum constant not found: " + constName);
+                    return "DELETED enum constant " + constName + " in " + ed.getNameAsString();
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private String handleAnnotationMember(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        TypeDeclaration<?> owner = resolveType(cu, target.enclosingType);
+        if (!(owner instanceof AnnotationDeclaration ad)) {
+            throw new IllegalArgumentException(owner.getNameAsString() + " is not an @interface");
+        }
+        switch(op.action) {
+            case CREATE ->
+                {
+                    String type = Objects.requireNonNull(ast.asString(payload.get("type")), "Annotation member requires 'type'");
+                    String name = Objects.requireNonNull(ast.asString(payload.get("name")), "Annotation member requires 'name'");
+                    boolean exists = ad.getMembers().stream().anyMatch(m -> m instanceof AnnotationMemberDeclaration amd && amd.getNameAsString().equals(name));
+                    if (exists) {
+                        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing annotation member " + name + " in @" + ad.getNameAsString();
+                        }
+                        throw new IllegalStateException("Annotation member already exists: " + name);
+                    }
+                    AnnotationMemberDeclaration amd = new AnnotationMemberDeclaration();
+                    amd.setType(ast.parseType(type));
+                    amd.setName(name);
+                    ast.setModifiers(amd, ast.asStringList(payload.get("modifiers")));
+                    ast.setAnnotations(amd, ast.asStringList(payload.get("annotations")));
+                    if (payload.containsKey("defaultValue")) {
+                        amd.setDefaultValue(ast.parseInitializerExpression(ast.asString(payload.get("defaultValue"))));
+                    }
+                    if (payload.containsKey("javadoc")) {
+                        ast.applyJavadoc(amd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                    }
+                    placementResolver.insertMember(ad.getMembers(), amd, op.placement);
+                    return "CREATED annotation member " + name + " in @" + ad.getNameAsString();
+                }
+            case MODIFY ->
+                {
+                    String memberName = Objects.requireNonNull(target.name, "JAVA_ANNOTATION_MEMBER MODIFY requires target.name");
+                    AnnotationMemberDeclaration amd = findAnnotationMember(ad, memberName);
+                    if (payload.containsKey("newName"))
+                        amd.setName(ast.asString(payload.get("newName")));
+                    if (payload.containsKey("type"))
+                        amd.setType(ast.parseType(ast.asString(payload.get("type"))));
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeDefault")))) {
+                        amd.removeDefaultValue();
+                    } else if (payload.containsKey("defaultValue")) {
+                        amd.setDefaultValue(ast.parseInitializerExpression(ast.asString(payload.get("defaultValue"))));
+                    }
+                    ast.updateAnnotations(amd, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+                    if (payload.containsKey("javadoc")) {
+                        ast.applyJavadoc(amd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                    }
+                    return "MODIFIED annotation member " + memberName + " in @" + ad.getNameAsString();
+                }
+            case DELETE ->
+                {
+                    String memberName = Objects.requireNonNull(target.name, "JAVA_ANNOTATION_MEMBER DELETE requires target.name");
+                    AnnotationMemberDeclaration amd = findAnnotationMember(ad, memberName);
+                    amd.remove();
+                    return "DELETED annotation member " + memberName + " in @" + ad.getNameAsString();
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private String handleInitializer(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload, String source) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        boolean isStatic = !Boolean.FALSE.equals(ast.asBoolean(payload.get("static")));
+        switch(op.action) {
+            case CREATE ->
+                {
+                    InitializerDeclaration id = new InitializerDeclaration(isStatic, ast.parseBlock(ast.asString(payload.getOrDefault("body", "{}"))));
+                    placementResolver.insertMember(owner.members(), id, op.placement);
+                    return "CREATED " + (isStatic ? "static " : "instance ") + "initializer in " + owner.label();
+                }
+            case MODIFY ->
+                {
+                    int idx = target.index != null ? target.index : 0;
+                    List<InitializerDeclaration> inits = findInitializers(owner.members(), isStatic);
+                    if (idx < 0 || idx >= inits.size()) {
+                        throw new IllegalStateException("Initializer not found at index " + idx);
+                    }
+                    InitializerDeclaration id = inits.get(idx);
+                    updateBlockBody(source, id::getBody, id::setBody, payload);
+                    return "MODIFIED initializer in " + owner.label();
+                }
+            case DELETE ->
+                {
+                    int idx = target.index != null ? target.index : 0;
+                    List<InitializerDeclaration> inits = findInitializers(owner.members(), isStatic);
+                    if (idx < 0 || idx >= inits.size()) {
+                        throw new IllegalStateException("Initializer not found at index " + idx);
+                    }
+                    inits.get(idx).remove();
+                    return "DELETED initializer in " + owner.label();
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private String handleConstructor(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload, String source) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        String ownerSimpleName = owner.typeDeclaration() != null ? owner.typeDeclaration().getNameAsString() : owner.label();
+        boolean isCompact = Boolean.TRUE.equals(ast.asBoolean(payload.get("compact")));
+        switch(op.action) {
+            case CREATE ->
+                {
+                    if (isCompact) {
+                        if (!(owner.typeDeclaration() instanceof RecordDeclaration)) {
+                            throw new IllegalArgumentException("Compact constructor is only allowed in a record");
+                        }
+                        boolean compactExists = owner.members().stream().anyMatch(m -> m instanceof CompactConstructorDeclaration);
+                        if (compactExists) {
+                            if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                                return "SKIPPED existing compact constructor in " + owner.label();
+                            }
+                            throw new IllegalStateException("Compact constructor already exists in " + owner.label());
+                        }
+                        CompactConstructorDeclaration ccd = new CompactConstructorDeclaration();
+                        ccd.setName(ownerSimpleName);
+                        ast.setModifiers(ccd, ast.asStringList(payload.get("modifiers")));
+                        ast.setAnnotations(ccd, ast.asStringList(payload.get("annotations")));
+                        String body = ast.asString(payload.get("body"));
+                        ccd.setBody(ast.parseBlock(body != null ? body : "{}"));
+                        if (payload.containsKey("javadoc")) {
+                            ast.applyJavadoc(ccd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                        }
+                        placementResolver.insertMember(owner.members(), ccd, op.placement);
+                        return "CREATED compact constructor in " + owner.label();
+                    } else {
+                        ConstructorDeclaration cd = new ConstructorDeclaration();
+                        cd.setName(ownerSimpleName);
+                        ast.setModifiers(cd, ast.asStringList(payload.get("modifiers")));
+                        ast.setAnnotations(cd, ast.asStringList(payload.get("annotations")));
+                        for (String tp : ast.asStringList(payload.get("typeParameters"))) {
+                            cd.getTypeParameters().add(ast.parseTypeParameter(tp));
+                        }
+                        applyParameterSpecs(cd, ast.convertList(payload.get("parameters"), ParameterSpec.class));
+                        for (String ex : ast.asStringList(payload.get("thrownExceptions"))) {
+                            cd.addThrownException(ast.parseClassOrInterfaceType(ex));
+                        }
+                        String sig = ast.callableSignature(cd);
+                        boolean exists = owner.members().stream().anyMatch(m -> m instanceof ConstructorDeclaration existing && ast.matchesSignatureExact(existing, null, sig));
+                        if (exists) {
+                            if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                                return "SKIPPED existing constructor " + sig + " in " + owner.label();
+                            }
+                            throw new IllegalStateException("Constructor " + sig + " already exists in " + owner.label());
+                        }
+                        String body = ast.asString(payload.get("body"));
+                        cd.setBody(ast.parseBlock(body != null ? body : "{}"));
+                        if (payload.containsKey("javadoc")) {
+                            ast.applyJavadoc(cd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                        }
+                        placementResolver.insertMember(owner.members(), cd, op.placement);
+                        return "CREATED constructor " + sig + " in " + owner.label();
+                    }
+                }
+            case MODIFY ->
+                {
+                    if (isCompact) {
+                        CompactConstructorDeclaration ccd = owner.members().stream().filter(m -> m instanceof CompactConstructorDeclaration).map(m -> (CompactConstructorDeclaration) m).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
+                        ast.updateModifiers(ccd, payload.containsKey("modifiers") ? ast.asStringList(payload.get("modifiers")) : null, ast.asStringList(payload.get("addModifiers")), ast.asStringList(payload.get("removeModifiers")));
+                        ast.updateAnnotations(ccd, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+                        updateBlockBody(source, ccd::getBody, ccd::setBody, payload);
+                        if (payload.containsKey("javadoc")) {
+                            ast.applyJavadoc(ccd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                        }
+                        return "MODIFIED compact constructor in " + owner.label();
+                    } else {
+                        ConstructorDeclaration cd = findConstructor(owner.members(), owner.label(), target.signature);
+                        ast.updateModifiers(cd, payload.containsKey("modifiers") ? ast.asStringList(payload.get("modifiers")) : null, ast.asStringList(payload.get("addModifiers")), ast.asStringList(payload.get("removeModifiers")));
+                        ast.updateAnnotations(cd, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+                        updateTypeParameters(cd.getTypeParameters(), payload);
+                        if (payload.containsKey("parameters")) {
+                            cd.getParameters().clear();
+                            cd.setReceiverParameter(null);
+                            applyParameterSpecs(cd, ast.convertList(payload.get("parameters"), ParameterSpec.class));
+                        }
+                        updateTypeList(cd.getThrownExceptions(), payload, "thrownExceptions", "addThrownExceptions", "removeThrownExceptions", ast::parseClassOrInterfaceType);
+                        updateReceiverParameter(cd, payload);
+                        updateBlockBody(source, cd::getBody, cd::setBody, payload);
+                        if (payload.containsKey("javadoc")) {
+                            ast.applyJavadoc(cd, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                        }
+                        return "MODIFIED constructor in " + owner.label();
+                    }
+                }
+            case DELETE ->
+                {
+                    if (isCompact) {
+                        boolean removed = owner.members().removeIf(m -> m instanceof CompactConstructorDeclaration);
+                        if (!removed)
+                            throw new IllegalStateException("Compact constructor not found");
+                        return "DELETED compact constructor in " + owner.label();
+                    } else {
+                        ConstructorDeclaration cd = findConstructor(owner.members(), owner.label(), target.signature);
+                        cd.remove();
+                        return "DELETED constructor in " + owner.label();
+                    }
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private String handleMethod(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload, String source) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        switch(op.action) {
+            case CREATE ->
+                {
+                    String name = Objects.requireNonNull(ast.asString(payload.get("name")), "Method requires 'name'");
+                    String returnType = ast.asString(payload.getOrDefault("returnType", "void"));
+                    MethodDeclaration md = new MethodDeclaration();
+                    md.setName(name);
+                    md.setType(ast.parseType(returnType));
+                    ast.setModifiers(md, ast.asStringList(payload.get("modifiers")));
+                    ast.setAnnotations(md, ast.asStringList(payload.get("annotations")));
+                    for (String tp : ast.asStringList(payload.get("typeParameters"))) {
+                        md.getTypeParameters().add(ast.parseTypeParameter(tp));
+                    }
+                    applyParameterSpecs(md, ast.convertList(payload.get("parameters"), ParameterSpec.class));
+                    for (String ex : ast.asStringList(payload.get("thrownExceptions"))) {
+                        md.addThrownException(ast.parseClassOrInterfaceType(ex));
+                    }
+                    String sig = ast.callableSignature(md);
+                    boolean exists = owner.members().stream().anyMatch(m -> m instanceof MethodDeclaration existing && ast.matchesSignatureExact(existing, name, sig));
+                    if (exists) {
+                        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing method " + sig + " in " + owner.label();
+                        }
+                        throw new IllegalStateException("Method " + sig + " already exists in " + owner.label());
+                    }
+                    boolean isAbstract = Boolean.TRUE.equals(ast.asBoolean(payload.get("abstract"))) || md.hasModifier(Modifier.Keyword.ABSTRACT);
+                    boolean isNative = md.hasModifier(Modifier.Keyword.NATIVE);
+                    String body = ast.asString(payload.get("body"));
+                    boolean interfaceAbstract = owner.typeDeclaration() instanceof ClassOrInterfaceDeclaration coi && coi.isInterface() && body == null && !md.isDefault() && !md.isStatic() && !md.isPrivate();
+                    if (isAbstract || (isNative && body == null) || interfaceAbstract) {
+                        md.removeBody();
+                    } else {
+                        md.setBody(ast.parseBlock(body != null ? body : "{}"));
+                    }
+                    if (payload.containsKey("javadoc")) {
+                        ast.applyJavadoc(md, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                    }
+                    placementResolver.insertMember(owner.members(), md, op.placement);
+                    return "CREATED method " + sig + " in " + owner.label();
+                }
+            case MODIFY ->
+                {
+                    MethodDeclaration md = findMethod(owner.members(), owner.label(), target.name, target.signature);
+                    if (payload.containsKey("newName")) {
+                        md.setName(ast.asString(payload.get("newName")));
+                    }
+                    if (payload.containsKey("returnType")) {
+                        md.setType(ast.parseType(ast.asString(payload.get("returnType"))));
+                    }
+                    ast.updateModifiers(md, payload.containsKey("modifiers") ? ast.asStringList(payload.get("modifiers")) : null, ast.asStringList(payload.get("addModifiers")), ast.asStringList(payload.get("removeModifiers")));
+                    ast.updateAnnotations(md, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+                    updateTypeParameters(md.getTypeParameters(), payload);
+                    if (payload.containsKey("parameters")) {
+                        md.getParameters().clear();
+                        md.setReceiverParameter(null);
+                        applyParameterSpecs(md, ast.convertList(payload.get("parameters"), ParameterSpec.class));
+                    }
+                    updateTypeList(md.getThrownExceptions(), payload, "thrownExceptions", "addThrownExceptions", "removeThrownExceptions", ast::parseClassOrInterfaceType);
+                    updateReceiverParameter(md, payload);
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeBody")))) {
+                        md.removeBody();
+                    } else if (payload.containsKey("body") || payload.containsKey("bodyReplacements")) {
+                        BlockStmt currentBody = md.getBody().orElseGet(BlockStmt::new);
+                        updateBlockBody(source, () -> currentBody, md::setBody, payload);
+                    }
+                    if (payload.containsKey("javadoc")) {
+                        ast.applyJavadoc(md, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+                    }
+                    return "MODIFIED method " + ast.callableSignature(md) + " in " + owner.label();
+                }
+            case DELETE ->
+                {
+                    MethodDeclaration md = findMethod(owner.members(), owner.label(), target.name, target.signature);
+                    String sig = ast.callableSignature(md);
+                    md.remove();
+                    return "DELETED method " + sig + " in " + owner.label();
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private void applyParameterSpecs(CallableDeclaration<?> callable, List<ParameterSpec> specs) {
+        for (ParameterSpec ps : specs) {
+            if (ps.receiver) {
+                callable.setReceiverParameter(ast.buildReceiverParameter(ps));
+            } else {
+                callable.getParameters().add(ast.buildParameter(ps));
+            }
+        }
+    }
+
+    private String handleParameter(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        CallableDeclaration<?> callable = findCallable(owner, target.name, target.signature);
+        NodeList<Parameter> params = callable.getParameters();
+        switch(op.action) {
+            case CREATE ->
+                {
+                    ParameterSpec spec = ast.convertPayload(payload, ParameterSpec.class);
+                    if (spec.receiver) {
+                        if (callable.getReceiverParameter().isPresent() && Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing receiver parameter in " + ast.callableSignature(callable);
+                        }
+                        callable.setReceiverParameter(ast.buildReceiverParameter(spec));
+                        return "CREATED receiver parameter in " + ast.callableSignature(callable);
+                    }
+                    boolean exists = params.stream().anyMatch(p -> p.getNameAsString().equals(spec.name));
+                    if (exists) {
+                        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifNotExists")))) {
+                            return "SKIPPED existing parameter " + spec.name + " in " + ast.callableSignature(callable);
+                        }
+                        throw new IllegalStateException("Parameter '" + spec.name + "' already exists in " + ast.callableSignature(callable));
+                    }
+                    Parameter p = ast.buildParameter(spec);
+                    placementResolver.insertByName(params, p, op.placement, Parameter::getNameAsString);
+                    return "CREATED parameter " + p.getNameAsString() + " in " + ast.callableSignature(callable);
+                }
+            case MODIFY ->
+                {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("receiver")))) {
+                        ReceiverParameter rp = callable.getReceiverParameter().orElseThrow(() -> new IllegalStateException("Receiver parameter not found"));
+                        if (payload.containsKey("type"))
+                            rp.setType(ast.parseType(ast.asString(payload.get("type"))));
+                        if (payload.containsKey("newName"))
+                            rp.setName(ast.buildQualifiedName(ast.asString(payload.get("newName"))));
+                        ast.updateAnnotations(rp, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+                        return "MODIFIED receiver parameter in " + ast.callableSignature(callable);
+                    }
+                    String pName = target.parameterName != null ? target.parameterName : ast.asString(payload.get("targetName"));
+                    Parameter p = findParameter(params, pName, target.index);
+                    modifyParameterNode(p, payload);
+                    return "MODIFIED parameter " + p.getNameAsString() + " in " + ast.callableSignature(callable);
+                }
+            case DELETE ->
+                {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("receiver")))) {
+                        if (callable.getReceiverParameter().isEmpty()) {
+                            throw new IllegalStateException("Receiver parameter not found");
+                        }
+                        callable.setReceiverParameter(null);
+                        return "DELETED receiver parameter in " + ast.callableSignature(callable);
+                    }
+                    String pName = target.parameterName != null ? target.parameterName : ast.asString(payload.get("targetName"));
+                    Parameter p = findParameter(params, pName, target.index);
+                    params.remove(p);
+                    return "DELETED parameter " + p.getNameAsString() + " in " + ast.callableSignature(callable);
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported action: " + op.action);
+        }
+    }
+
+    private TypeDeclaration<?> buildTypeDeclaration(Map<String, Object> payload) {
+        if (payload.containsKey("rawCode")) {
+            String rawCode = ast.asString(payload.get("rawCode"));
+            CompilationUnit tmp = ast.parseCompilationUnit(rawCode, "rawType");
+            return tmp.getTypes().stream().findFirst().orElseThrow();
+        }
+        String kindStr = ast.asString(payload.getOrDefault("kind", "CLASS")).toUpperCase(Locale.ROOT);
+        JavaTypeKind kind = JavaTypeKind.valueOf(kindStr);
+        String name = Objects.requireNonNull(ast.asString(payload.get("name")), "JAVA_TYPE requires 'name'");
+        TypeDeclaration<?> td;
+        switch(kind) {
+            case CLASS, INTERFACE ->
+                {
+                    ClassOrInterfaceDeclaration coi = new ClassOrInterfaceDeclaration();
+                    coi.setInterface(kind == JavaTypeKind.INTERFACE);
+                    coi.setName(name);
+                    for (String tp : ast.asStringList(payload.get("typeParameters"))) {
+                        coi.getTypeParameters().add(ast.parseTypeParameter(tp));
+                    }
+                    for (String ext : ast.asStringList(payload.get("extendsTypes"))) {
+                        coi.getExtendedTypes().add(ast.parseClassOrInterfaceType(ext));
+                    }
+                    for (String imp : ast.asStringList(payload.get("implementsTypes"))) {
+                        coi.getImplementedTypes().add(ast.parseClassOrInterfaceType(imp));
+                    }
+                    for (String perm : ast.asStringList(payload.get("permitsTypes"))) {
+                        coi.getPermittedTypes().add(ast.parseClassOrInterfaceType(perm));
+                    }
+                    td = coi;
+                }
+            case RECORD ->
+                {
+                    RecordDeclaration rd = new RecordDeclaration();
+                    rd.setName(name);
+                    for (String tp : ast.asStringList(payload.get("typeParameters"))) {
+                        rd.getTypeParameters().add(ast.parseTypeParameter(tp));
+                    }
+                    for (ParameterSpec rc : ast.convertList(payload.get("recordComponents"), ParameterSpec.class)) {
+                        rd.getParameters().add(ast.buildParameter(rc));
+                    }
+                    for (String imp : ast.asStringList(payload.get("implementsTypes"))) {
+                        rd.getImplementedTypes().add(ast.parseClassOrInterfaceType(imp));
+                    }
+                    td = rd;
+                }
+            case ENUM ->
+                {
+                    EnumDeclaration ed = new EnumDeclaration();
+                    ed.setName(name);
+                    for (String imp : ast.asStringList(payload.get("implementsTypes"))) {
+                        ed.getImplementedTypes().add(ast.parseClassOrInterfaceType(imp));
+                    }
+                    for (EnumConstantSpec ec : ast.convertList(payload.get("enumConstants"), EnumConstantSpec.class)) {
+                        ed.getEntries().add(ast.buildEnumConstant(ec));
+                    }
+                    td = ed;
+                }
+            case ANNOTATION ->
+                {
+                    AnnotationDeclaration ad = new AnnotationDeclaration();
+                    ad.setName(name);
+                    td = ad;
+                }
+            default ->
+                throw new IllegalArgumentException("Unsupported type kind: " + kind);
+        }
+        ast.setModifiers(td, ast.asStringList(payload.get("modifiers")));
+        ast.setAnnotations(td, ast.asStringList(payload.get("annotations")));
+        if (payload.containsKey("javadoc")) {
+            ast.applyJavadoc(td, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+        }
+        for (MemberSpec m : ast.convertList(payload.get("members"), MemberSpec.class)) {
+            td.getMembers().add(buildMemberFromSpec(td, m));
+        }
+        ast.validateJavaTypeConstraints(td);
+        return td;
+    }
+
+    private BodyDeclaration<?> buildMemberFromSpec(TypeDeclaration<?> owner, MemberSpec m) {
+        if (m.rawCode != null && !m.rawCode.isBlank()) {
+            return ast.parseBodyDeclaration(m.rawCode);
+        }
+        String mt = Objects.requireNonNull(m.memberType, "MemberSpec requires memberType").toUpperCase(Locale.ROOT);
+        boolean mdJavadoc = Boolean.TRUE.equals(m.markdownJavadoc);
+        switch(mt) {
+            case "FIELD" ->
+                {
+                    VariableDeclarator vd = new VariableDeclarator(ast.parseType(m.type), m.name);
+                    if (m.initializer != null && !m.initializer.isBlank()) {
+                        vd.setInitializer(ast.parseInitializerExpression(m.initializer));
+                    }
+                    FieldDeclaration fd = new FieldDeclaration(new NodeList<>(), vd);
+                    if (m.modifiers != null)
+                        ast.setModifiers(fd, m.modifiers);
+                    if (m.annotations != null)
+                        ast.setAnnotations(fd, m.annotations);
+                    if (m.javadoc != null)
+                        ast.applyJavadoc(fd, m.javadoc, mdJavadoc);
+                    return fd;
+                }
+            case "ANNOTATION_MEMBER" ->
+                {
+                    AnnotationMemberDeclaration amd = new AnnotationMemberDeclaration();
+                    amd.setType(ast.parseType(m.type));
+                    amd.setName(m.name);
+                    if (m.modifiers != null)
+                        ast.setModifiers(amd, m.modifiers);
+                    if (m.annotations != null)
+                        ast.setAnnotations(amd, m.annotations);
+                    if (m.defaultValue != null && !m.defaultValue.isBlank()) {
+                        amd.setDefaultValue(ast.parseInitializerExpression(m.defaultValue));
+                    }
+                    if (m.javadoc != null)
+                        ast.applyJavadoc(amd, m.javadoc, mdJavadoc);
+                    return amd;
+                }
+            case "INITIALIZER" ->
+                {
+                    boolean isStatic = !Boolean.FALSE.equals(m.staticInitializer);
+                    return new InitializerDeclaration(isStatic, ast.parseBlock(m.body != null ? m.body : "{}"));
+                }
+            case "COMPACT_CONSTRUCTOR" ->
+                {
+                    CompactConstructorDeclaration ccd = new CompactConstructorDeclaration();
+                    ccd.setName(owner.getNameAsString());
+                    if (m.modifiers != null)
+                        ast.setModifiers(ccd, m.modifiers);
+                    if (m.annotations != null)
+                        ast.setAnnotations(ccd, m.annotations);
+                    ccd.setBody(ast.parseBlock(m.body != null ? m.body : "{}"));
+                    if (m.javadoc != null)
+                        ast.applyJavadoc(ccd, m.javadoc, mdJavadoc);
+                    return ccd;
+                }
+            case "CONSTRUCTOR" ->
+                {
+                    ConstructorDeclaration cd = new ConstructorDeclaration();
+                    cd.setName(owner.getNameAsString());
+                    if (m.modifiers != null)
+                        ast.setModifiers(cd, m.modifiers);
+                    if (m.annotations != null)
+                        ast.setAnnotations(cd, m.annotations);
+                    if (m.typeParameters != null) {
+                        m.typeParameters.forEach(tp -> cd.getTypeParameters().add(ast.parseTypeParameter(tp)));
+                    }
+                    if (m.parameters != null) {
+                        applyParameterSpecs(cd, m.parameters);
+                    }
+                    if (m.thrownExceptions != null) {
+                        m.thrownExceptions.forEach(ex -> cd.addThrownException(ast.parseClassOrInterfaceType(ex)));
+                    }
+                    cd.setBody(ast.parseBlock(m.body != null ? m.body : "{}"));
+                    if (m.javadoc != null)
+                        ast.applyJavadoc(cd, m.javadoc, mdJavadoc);
+                    return cd;
+                }
+            case "METHOD" ->
+                {
+                    MethodDeclaration md = new MethodDeclaration();
+                    md.setName(m.name);
+                    md.setType(ast.parseType(m.returnType != null ? m.returnType : "void"));
+                    if (m.modifiers != null)
+                        ast.setModifiers(md, m.modifiers);
+                    if (m.annotations != null)
+                        ast.setAnnotations(md, m.annotations);
+                    if (m.typeParameters != null) {
+                        m.typeParameters.forEach(tp -> md.getTypeParameters().add(ast.parseTypeParameter(tp)));
+                    }
+                    if (m.parameters != null) {
+                        applyParameterSpecs(md, m.parameters);
+                    }
+                    if (m.thrownExceptions != null) {
+                        m.thrownExceptions.forEach(ex -> md.addThrownException(ast.parseClassOrInterfaceType(ex)));
+                    }
+                    boolean isInterfaceAbstract = owner instanceof ClassOrInterfaceDeclaration coi && coi.isInterface() && m.body == null && !md.isDefault() && !md.isStatic() && !md.isPrivate();
+                    boolean isNative = md.hasModifier(Modifier.Keyword.NATIVE) && m.body == null;
+                    if (Boolean.TRUE.equals(m.isAbstract) || md.hasModifier(Modifier.Keyword.ABSTRACT) || isNative || isInterfaceAbstract) {
+                        md.removeBody();
+                    } else {
+                        md.setBody(ast.parseBlock(m.body != null ? m.body : "{}"));
+                    }
+                    if (m.javadoc != null)
+                        ast.applyJavadoc(md, m.javadoc, mdJavadoc);
+                    return md;
+                }
+            case "NESTED_TYPE" ->
+                {
+                    Map<String, Object> nestedMap = new LinkedHashMap<>();
+                    nestedMap.put("kind", m.kind != null ? m.kind.name() : "CLASS");
+                    nestedMap.put("name", m.name);
+                    nestedMap.put("modifiers", m.modifiers);
+                    nestedMap.put("annotations", m.annotations);
+                    nestedMap.put("typeParameters", m.typeParameters);
+                    nestedMap.put("extendsTypes", m.extendsTypes);
+                    nestedMap.put("implementsTypes", m.implementsTypes);
+                    nestedMap.put("permitsTypes", m.permitsTypes);
+                    nestedMap.put("recordComponents", m.recordComponents);
+                    nestedMap.put("enumConstants", m.enumConstants);
+                    nestedMap.put("members", m.members);
+                    nestedMap.put("javadoc", m.javadoc);
+                    nestedMap.put("markdownJavadoc", m.markdownJavadoc);
+                    return buildTypeDeclaration(nestedMap);
+                }
+            default ->
+                throw new IllegalArgumentException("Unknown memberType: " + m.memberType);
+        }
+    }
+
+    private void modifyTypeDeclaration(TypeDeclaration<?> td, Map<String, Object> payload) {
+        if (payload.containsKey("newName")) {
+            String newName = ast.asString(payload.get("newName"));
+            td.setName(newName);
+            td.getMembers().forEach(m -> {
+                if (m instanceof ConstructorDeclaration cd)
+                    cd.setName(newName);
+                if (m instanceof CompactConstructorDeclaration ccd)
+                    ccd.setName(newName);
+            });
+        }
+        ast.updateModifiers(td, payload.containsKey("modifiers") ? ast.asStringList(payload.get("modifiers")) : null, ast.asStringList(payload.get("addModifiers")), ast.asStringList(payload.get("removeModifiers")));
+        ast.updateAnnotations(td, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+        if (td instanceof ClassOrInterfaceDeclaration coi) {
+            updateTypeList(coi.getExtendedTypes(), payload, "extendsTypes", "addExtendsTypes", "removeExtendsTypes", ast::parseClassOrInterfaceType);
+            updateTypeList(coi.getImplementedTypes(), payload, "implementsTypes", "addImplementsTypes", "removeImplementsTypes", ast::parseClassOrInterfaceType);
+            updateTypeList(coi.getPermittedTypes(), payload, "permitsTypes", "addPermitsTypes", "removePermitsTypes", ast::parseClassOrInterfaceType);
+            updateTypeParameters(coi.getTypeParameters(), payload);
+        } else if (td instanceof RecordDeclaration rd) {
+            updateTypeList(rd.getImplementedTypes(), payload, "implementsTypes", "addImplementsTypes", "removeImplementsTypes", ast::parseClassOrInterfaceType);
+            updateTypeParameters(rd.getTypeParameters(), payload);
+        } else if (td instanceof EnumDeclaration ed) {
+            updateTypeList(ed.getImplementedTypes(), payload, "implementsTypes", "addImplementsTypes", "removeImplementsTypes", ast::parseClassOrInterfaceType);
+        }
+        if (payload.containsKey("javadoc")) {
+            ast.applyJavadoc(td, ast.asString(payload.get("javadoc")), Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc"))));
+        }
+    }
+
+    private <T extends ReferenceType> void updateTypeList(NodeList<T> list, Map<String, Object> payload, String fullKey, String addKey, String removeKey, Function<String, ? extends T> parser) {
+        if (payload.containsKey(fullKey)) {
+            list.clear();
+            ast.asStringList(payload.get(fullKey)).forEach(t -> list.add(parser.apply(t)));
+            return;
+        }
+        if (payload.containsKey(removeKey)) {
+            Set<String> toRemove = new HashSet<>();
+            for (String rm : ast.asStringList(payload.get(removeKey))) {
+                toRemove.add(ast.normalizeSig(parser.apply(rm).asString()));
+            }
+            list.removeIf(t -> toRemove.contains(ast.normalizeSig(t.asString())) || (t instanceof ClassOrInterfaceType cit && toRemove.contains(cit.getNameAsString())));
+        }
+        if (payload.containsKey(addKey)) {
+            for (String add : ast.asStringList(payload.get(addKey))) {
+                T parsed = parser.apply(add);
+                String norm = ast.normalizeSig(parsed.asString());
+                boolean exists = list.stream().anyMatch(t -> ast.normalizeSig(t.asString()).equals(norm));
+                if (!exists) {
+                    list.add(parsed);
+                }
+            }
+        }
+    }
+
+    private void updateTypeParameters(NodeList<TypeParameter> list, Map<String, Object> payload) {
+        if (payload.containsKey("typeParameters")) {
+            list.clear();
+            ast.asStringList(payload.get("typeParameters")).forEach(tp -> list.add(ast.parseTypeParameter(tp)));
+            return;
+        }
+        if (payload.containsKey("removeTypeParameters")) {
+            Set<String> rmNames = new HashSet<>(ast.asStringList(payload.get("removeTypeParameters")));
+            list.removeIf(tp -> rmNames.contains(tp.getNameAsString()));
+        }
+        if (payload.containsKey("addTypeParameters")) {
+            for (String add : ast.asStringList(payload.get("addTypeParameters"))) {
+                TypeParameter parsed = ast.parseTypeParameter(add);
+                boolean exists = list.stream().anyMatch(tp -> tp.getNameAsString().equals(parsed.getNameAsString()));
+                if (!exists) {
+                    list.add(parsed);
+                }
+            }
+        }
+    }
+
+    private void updateReceiverParameter(CallableDeclaration<?> callable, Map<String, Object> payload) {
+        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeReceiverParameter")))) {
+            callable.setReceiverParameter(null);
+            return;
+        }
+        Object rawRp = payload.get("receiverParameter");
+        if (rawRp instanceof Map<?, ?>) {
+            @SuppressWarnings("unchecked")
+            ParameterSpec spec = ast.convertPayload((Map<String, Object>) rawRp, ParameterSpec.class);
+            callable.setReceiverParameter(ast.buildReceiverParameter(spec));
+        }
+    }
+
+    private void modifyParameterNode(Parameter p, Map<String, Object> payload) {
+        if (payload.containsKey("newName"))
+            p.setName(ast.asString(payload.get("newName")));
+        if (payload.containsKey("type"))
+            p.setType(ast.parseType(ast.asString(payload.get("type"))));
+        if (payload.containsKey("varArgs"))
+            p.setVarArgs(Boolean.TRUE.equals(ast.asBoolean(payload.get("varArgs"))));
+        if (payload.containsKey("varArgsAnnotations")) {
+            NodeList<AnnotationExpr> anns = new NodeList<>();
+            for (String a : ast.asStringList(payload.get("varArgsAnnotations"))) {
+                anns.add(ast.parseAnnotation(a));
+            }
+            p.setVarArgsAnnotations(anns);
+        }
+        if (payload.containsKey("finalModifier")) {
+            boolean isFinal = Boolean.TRUE.equals(ast.asBoolean(payload.get("finalModifier")));
+            if (isFinal && !p.isFinal())
+                p.addModifier(Modifier.Keyword.FINAL);
+            if (!isFinal)
+                p.removeModifier(Modifier.Keyword.FINAL);
+        }
+        ast.updateAnnotations(p, payload.containsKey("annotations") ? ast.asStringList(payload.get("annotations")) : null, ast.asStringList(payload.get("addAnnotations")), ast.asStringList(payload.get("removeAnnotations")));
+    }
+
+    private void updateBlockBody(String originalSource, Supplier<BlockStmt> getter, Consumer<BlockStmt> setter, Map<String, Object> payload) {
+        if (payload.containsKey("body")) {
+            setter.accept(ast.parseBlock(ast.asString(payload.get("body"))));
+        } else if (payload.containsKey("bodyReplacements")) {
+            BlockStmt block = getter.get();
+            String current = block.getRange().filter(r -> originalSource != null).map(r -> extractByRange(originalSource, r, block)).orElseGet(() -> printer.print(block));
+            List<TextReplacement> reps = ast.convertList(payload.get("bodyReplacements"), TextReplacement.class);
+            String updated = ast.applyReplacements(current, reps);
+            setter.accept(ast.parseBlock(updated));
+        }
+    }
+
+    private String extractByRange(String source, Range range, BlockStmt fallbackBlock) {
+        try {
+            String[] lines = source.split("\n", -1);
+            int bLine = range.begin.line - 1;
+            int eLine = range.end.line - 1;
+            if (bLine < 0 || eLine >= lines.length) {
+                return printer.print(fallbackBlock);
+            }
+            if (bLine == eLine) {
+                return lines[bLine].substring(range.begin.column - 1, range.end.column);
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(lines[bLine].substring(range.begin.column - 1)).append("\n");
+            for (int i = bLine + 1; i < eLine; i++) {
+                sb.append(lines[i]).append("\n");
+            }
+            sb.append(lines[eLine], 0, range.end.column);
+            return sb.toString();
+        } catch (RuntimeException e) {
+            return printer.print(fallbackBlock);
+        }
+    }
+
+    public MemberContainer resolveMemberContainerPublic(CompilationUnit cu, TargetSpec target) {
+        return resolveMemberContainer(cu, target);
+    }
+
+    public TypeDeclaration<?> resolveTypePublic(CompilationUnit cu, String enclosingType) {
+        return resolveType(cu, enclosingType);
+    }
+
+    public FieldDeclaration findFieldPublic(TypeDeclaration<?> owner, String fieldName) {
+        return findField(owner.getMembers(), owner.getNameAsString(), fieldName);
+    }
+
+    public MethodDeclaration findMethodPublic(TypeDeclaration<?> owner, String name, String signature) {
+        return findMethod(owner.getMembers(), owner.getNameAsString(), name, signature);
+    }
+
+    public ConstructorDeclaration findConstructorPublic(TypeDeclaration<?> owner, String signature) {
+        return findConstructor(owner.getMembers(), owner.getNameAsString(), signature);
+    }
+
+    public List<InitializerDeclaration> findInitializersPublic(TypeDeclaration<?> owner, boolean isStatic) {
+        return findInitializers(owner.getMembers(), isStatic);
+    }
+
+    public FieldDeclaration findFieldPublic(MemberContainer owner, String fieldName) {
+        return findField(owner.members(), owner.label(), fieldName);
+    }
+
+    public MethodDeclaration findMethodPublic(MemberContainer owner, String name, String signature) {
+        return findMethod(owner.members(), owner.label(), name, signature);
+    }
+
+    public ConstructorDeclaration findConstructorPublic(MemberContainer owner, String signature) {
+        return findConstructor(owner.members(), owner.label(), signature);
+    }
+
+    public List<InitializerDeclaration> findInitializersPublic(MemberContainer owner, boolean isStatic) {
+        return findInitializers(owner.members(), isStatic);
+    }
+
+    private MemberContainer resolveMemberContainer(CompilationUnit cu, TargetSpec target) {
+        TypeDeclaration<?> base = resolveType(cu, target.enclosingType);
+        MemberContainer current = new MemberContainer(base.getNameAsString(), base, base.getMembers());
+        if (target.enumConstant != null && !target.enumConstant.isBlank()) {
+            if (!(base instanceof EnumDeclaration ed)) {
+                throw new IllegalArgumentException(base.getNameAsString() + " is not an enum");
+            }
+            EnumConstantDeclaration ec = ed.getEntries().stream().filter(e -> e.getNameAsString().equals(target.enumConstant)).findFirst().orElseThrow(() -> new IllegalStateException("Enum constant not found: " + target.enumConstant));
+            current = new MemberContainer(base.getNameAsString() + "." + ec.getNameAsString(), null, ec.getClassBody());
+        }
+        if (target.localType != null && !target.localType.isBlank()) {
+            TypeDeclaration<?> localTd = findLocalTypeInMembers(current.members(), target.localType);
+            current = new MemberContainer(current.label() + "." + localTd.getNameAsString(), localTd, localTd.getMembers());
+        }
+        if (target.anonymousClassIndex != null) {
+            List<NodeList<BodyDeclaration<?>>> anonBodies = new ArrayList<>();
+            for (BodyDeclaration<?> member : current.members()) {
+                member.findAll(ObjectCreationExpr.class).stream().filter(oce -> oce.getAnonymousClassBody().isPresent()).forEach(oce -> anonBodies.add(oce.getAnonymousClassBody().get()));
+            }
+            int idx = target.anonymousClassIndex;
+            if (idx < 0 || idx >= anonBodies.size()) {
+                throw new IllegalStateException("Anonymous class index " + idx + " out of bounds (found=" + anonBodies.size() + ")");
+            }
+            current = new MemberContainer(current.label() + "$anon[" + idx + "]", null, anonBodies.get(idx));
+        }
+        return current;
+    }
+
+    private TypeDeclaration<?> findLocalTypeInMembers(NodeList<BodyDeclaration<?>> members, String localTypeName) {
+        for (BodyDeclaration<?> member : members) {
+            for (LocalClassDeclarationStmt stmt : member.findAll(LocalClassDeclarationStmt.class)) {
+                if (stmt.getClassDeclaration().getNameAsString().equals(localTypeName)) {
+                    return stmt.getClassDeclaration();
+                }
+            }
+            for (LocalRecordDeclarationStmt stmt : member.findAll(LocalRecordDeclarationStmt.class)) {
+                if (stmt.getRecordDeclaration().getNameAsString().equals(localTypeName)) {
+                    return stmt.getRecordDeclaration();
+                }
+            }
+        }
+        throw new IllegalStateException("Local type not found: " + localTypeName);
+    }
+
+    private List<InitializerDeclaration> findInitializers(NodeList<BodyDeclaration<?>> members, boolean isStatic) {
+        return members.stream().filter(m -> m instanceof InitializerDeclaration id && id.isStatic() == isStatic).map(m -> (InitializerDeclaration) m).toList();
+    }
+
+    private TypeDeclaration<?> resolveType(CompilationUnit cu, String enclosingType) {
+        if (enclosingType == null || enclosingType.isBlank()) {
+            return cu.getPrimaryType().orElseGet(() -> cu.getTypes().stream().findFirst().orElseThrow(() -> new IllegalStateException("CompilationUnit contains no types")));
+        }
+        if ("<compact>".equals(enclosingType)) {
+            return cu.getTypes().stream().filter(t -> t instanceof ClassOrInterfaceDeclaration coi && coi.isCompact()).findFirst().orElseThrow(() -> new IllegalStateException("Compact class not found in compilation unit"));
+        }
+        String[] parts = enclosingType.split("\\.");
+        TypeDeclaration<?> current = cu.getTypes().stream().filter(t -> t.getNameAsString().equals(parts[0])).findFirst().orElseThrow(() -> new IllegalStateException("Top-level type not found: " + parts[0]));
+        for (int i = 1; i < parts.length; i++) {
+            String seg = parts[i];
+            current = current.getMembers().stream().filter(m -> m instanceof TypeDeclaration<?> td && td.getNameAsString().equals(seg)).map(m -> (TypeDeclaration<?>) m).findFirst().orElseThrow(() -> new IllegalStateException("Nested type not found: " + seg));
+        }
+        return current;
+    }
+
+    private TypeDeclaration<?> resolveTargetTypeForModifyOrDelete(CompilationUnit cu, TargetSpec target) {
+        if (target.localType != null && !target.localType.isBlank()) {
+            return resolveMemberContainer(cu, target).typeDeclaration();
+        }
+        if (target.enclosingType != null && !target.enclosingType.isBlank()) {
+            TypeDeclaration<?> enc = resolveType(cu, target.enclosingType);
+            if (target.name == null || target.name.isBlank() || enc.getNameAsString().equals(target.name)) {
+                return enc;
+            }
+            return enc.getMembers().stream().filter(m -> m instanceof TypeDeclaration<?> td && td.getNameAsString().equals(target.name)).map(m -> (TypeDeclaration<?>) m).findFirst().orElseThrow(() -> new IllegalStateException("Nested type not found: " + target.name));
+        }
+        if (target.name != null && !target.name.isBlank()) {
+            return cu.getTypes().stream().filter(t -> t.getNameAsString().equals(target.name)).findFirst().orElseThrow(() -> new IllegalStateException("Type not found: " + target.name));
+        }
+        return resolveType(cu, null);
+    }
+
+    private boolean hasField(NodeList<BodyDeclaration<?>> members, String fieldName) {
+        return members.stream().anyMatch(m -> m instanceof FieldDeclaration fd && fd.getVariables().stream().anyMatch(v -> v.getNameAsString().equals(fieldName)));
+    }
+
+    private FieldDeclaration findField(NodeList<BodyDeclaration<?>> members, String ownerLabel, String fieldName) {
+        return members.stream().filter(m -> m instanceof FieldDeclaration fd && fd.getVariables().stream().anyMatch(v -> v.getNameAsString().equals(fieldName))).map(m -> (FieldDeclaration) m).findFirst().orElseThrow(() -> new IllegalStateException("Field '" + fieldName + "' not found in " + ownerLabel));
+    }
+
+    private AnnotationMemberDeclaration findAnnotationMember(AnnotationDeclaration ad, String name) {
+        return ad.getMembers().stream().filter(m -> m instanceof AnnotationMemberDeclaration amd && amd.getNameAsString().equals(name)).map(m -> (AnnotationMemberDeclaration) m).findFirst().orElseThrow(() -> new IllegalStateException("Annotation member not found: " + name));
+    }
+
+    private MethodDeclaration findMethod(NodeList<BodyDeclaration<?>> members, String ownerLabel, String name, String signature) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("Method target requires 'name'");
+        }
+        List<MethodDeclaration> exact = members.stream().filter(m -> m instanceof MethodDeclaration md && ast.matchesSignatureExact(md, name, signature)).map(m -> (MethodDeclaration) m).toList();
+        List<MethodDeclaration> matches = !exact.isEmpty() ? exact : members.stream().filter(m -> m instanceof MethodDeclaration md && ast.matchesSignature(md, name, signature)).map(m -> (MethodDeclaration) m).toList();
+        if (matches.isEmpty()) {
+            throw new IllegalStateException("Method '" + name + "' not found in " + ownerLabel);
+        }
+        if (matches.size() > 1) {
+            throw new IllegalStateException("Ambiguous overloaded method '" + name + "' in " + ownerLabel + "; specify target.signature");
+        }
+        return matches.get(0);
+    }
+
+    private ConstructorDeclaration findConstructor(NodeList<BodyDeclaration<?>> members, String ownerLabel, String signature) {
+        List<ConstructorDeclaration> exact = members.stream().filter(m -> m instanceof ConstructorDeclaration cd && ast.matchesSignatureExact(cd, null, signature)).map(m -> (ConstructorDeclaration) m).toList();
+        List<ConstructorDeclaration> matches = !exact.isEmpty() ? exact : members.stream().filter(m -> m instanceof ConstructorDeclaration cd && ast.matchesSignature(cd, null, signature)).map(m -> (ConstructorDeclaration) m).toList();
+        if (matches.isEmpty()) {
+            throw new IllegalStateException("Constructor not found in " + ownerLabel);
+        }
+        if (matches.size() > 1) {
+            throw new IllegalStateException("Ambiguous overloaded constructor in " + ownerLabel + "; specify target.signature");
+        }
+        return matches.get(0);
+    }
+
+    private CallableDeclaration<?> findCallable(MemberContainer owner, String name, String signature) {
+        String simpleName = owner.typeDeclaration() != null ? owner.typeDeclaration().getNameAsString() : null;
+        if (name == null || name.isBlank() || "<init>".equals(name) || (simpleName != null && name.equals(simpleName))) {
+            List<ConstructorDeclaration> exact = owner.members().stream().filter(m -> m instanceof ConstructorDeclaration cd && ast.matchesSignatureExact(cd, null, signature)).map(m -> (ConstructorDeclaration) m).toList();
+            List<ConstructorDeclaration> ctors = !exact.isEmpty() ? exact : owner.members().stream().filter(m -> m instanceof ConstructorDeclaration cd && ast.matchesSignature(cd, null, signature)).map(m -> (ConstructorDeclaration) m).toList();
+            if (!ctors.isEmpty()) {
+                if (ctors.size() > 1)
+                    throw new IllegalStateException("Ambiguous constructor; specify signature");
+                return ctors.get(0);
+            }
+        }
+        return findMethod(owner.members(), owner.label(), name, signature);
+    }
+
+    private Parameter findParameter(NodeList<Parameter> params, String paramName, Integer index) {
+        if (paramName != null && !paramName.isBlank()) {
+            return params.stream().filter(p -> p.getNameAsString().equals(paramName)).findFirst().orElseThrow(() -> new IllegalStateException("Parameter not found: " + paramName));
+        }
+        if (index != null && index >= 0 && index < params.size()) {
+            return params.get(index);
+        }
+        throw new IllegalArgumentException("Specify parameterName or valid index");
+    }
+
+    private String typeKindLabel(TypeDeclaration<?> td) {
+        if (td instanceof RecordDeclaration)
+            return "record";
+        if (td instanceof EnumDeclaration)
+            return "enum";
+        if (td instanceof AnnotationDeclaration)
+            return "@interface";
+        if (td instanceof ClassOrInterfaceDeclaration coi)
+            return coi.isInterface() ? "interface" : "class";
+        return "type";
+    }
+
+    private String handleLocalVariable(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        com.github.javaparser.ast.stmt.BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);
+        String varName = target.variableName != null ? target.variableName : ast.asString(payload.get("targetName"));
+        if (varName == null || varName.isBlank()) {
+            throw new IllegalArgumentException("JAVA_LOCAL_VARIABLE requires target.variableName or payload.targetName");
+        }
+        com.github.javaparser.ast.body.VariableDeclarator vd = body.findAll(com.github.javaparser.ast.body.VariableDeclarator.class).stream().filter(v -> v.getNameAsString().equals(varName)).findFirst().orElseThrow(() -> new IllegalStateException("Local variable '" + varName + "' not found"));
+        if (payload.containsKey("type")) {
+            vd.setType(ast.parseType(ast.asString(payload.get("type"))));
+        }
+        if (payload.containsKey("initializer")) {
+            vd.setInitializer(ast.parseInitializerExpression(ast.asString(payload.get("initializer"))));
+        }
+        if (payload.containsKey("newName")) {
+            vd.setName(ast.asString(payload.get("newName")));
+        }
+        return "MODIFIED local variable " + varName;
+    }
+
+    private String handleCatchClause(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        com.github.javaparser.ast.stmt.BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);
+        String exVar = target.exceptionVariable != null ? target.exceptionVariable : ast.asString(payload.get("exceptionVariable"));
+        if (exVar == null || exVar.isBlank()) {
+            throw new IllegalArgumentException("JAVA_CATCH_CLAUSE requires target.exceptionVariable or payload.exceptionVariable");
+        }
+        com.github.javaparser.ast.stmt.CatchClause cc = body.findAll(com.github.javaparser.ast.stmt.CatchClause.class).stream().filter(c -> c.getParameter().getNameAsString().equals(exVar)).findFirst().orElseThrow(() -> new IllegalStateException("Catch clause for variable '" + exVar + "' not found"));
+        if (payload.containsKey("addExceptionTypes")) {
+            java.util.List<String> types = ast.asStringList(payload.get("addExceptionTypes"));
+            com.github.javaparser.ast.type.Type currentType = cc.getParameter().getType();
+            com.github.javaparser.ast.NodeList<com.github.javaparser.ast.type.ReferenceType> unionElements = new com.github.javaparser.ast.NodeList<>();
+            if (currentType instanceof com.github.javaparser.ast.type.UnionType ut) {
+                unionElements.addAll(ut.getElements());
+            } else if (currentType instanceof com.github.javaparser.ast.type.ReferenceType rt) {
+                unionElements.add(rt);
+            }
+            for (String t : types) {
+                com.github.javaparser.ast.type.Type parsed = ast.parseType(t);
+                if (parsed instanceof com.github.javaparser.ast.type.ReferenceType rt) {
+                    unionElements.add(rt);
+                }
+            }
+            cc.getParameter().setType(new com.github.javaparser.ast.type.UnionType(unionElements));
+        }
+        return "MODIFIED catch clause for " + exVar;
+    }
+
+    private String handleSwitchEntry(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        com.github.javaparser.ast.stmt.BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);
+        String label = target.switchLabel != null ? target.switchLabel : ast.asString(payload.get("label"));
+        java.util.List<com.github.javaparser.ast.stmt.SwitchStmt> switches = body.findAll(com.github.javaparser.ast.stmt.SwitchStmt.class);
+        if (switches.isEmpty()) {
+            throw new IllegalStateException("No switch statement found");
+        }
+        com.github.javaparser.ast.stmt.SwitchStmt switchStmt = switches.get(0);
+        if (op.action == ActionType.CREATE) {
+            com.github.javaparser.ast.stmt.SwitchEntry newEntry = new com.github.javaparser.ast.stmt.SwitchEntry();
+            if (label != null && !label.isBlank()) {
+                newEntry.getLabels().add(ast.parseExpression(label));
+            }
+            String code = ast.asString(payload.get("code"));
+            if (code != null && !code.isBlank()) {
+                newEntry.getStatements().add(ast.parseStatement(code));
+            }
+            switchStmt.getEntries().add(newEntry);
+            return "CREATED switch entry for label " + label;
+        } else if (op.action == ActionType.DELETE) {
+            boolean removed = switchStmt.getEntries().removeIf(e -> e.getLabels().stream().anyMatch(l -> l.toString().equals(label)));
+            if (!removed) {
+                throw new IllegalStateException("Switch entry with label '" + label + "' not found");
+            }
+            return "DELETED switch entry for label " + label;
+        }
+        throw new UnsupportedOperationException("JAVA_SWITCH_ENTRY supports only CREATE or DELETE");
+    }
+
+    private String handleLambda(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        com.github.javaparser.ast.stmt.BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);
+        java.util.List<com.github.javaparser.ast.expr.LambdaExpr> lambdas = body.findAll(com.github.javaparser.ast.expr.LambdaExpr.class);
+        if (lambdas.isEmpty()) {
+            throw new IllegalStateException("No lambda expression found");
+        }
+        com.github.javaparser.ast.expr.LambdaExpr lambda = lambdas.get(0);
+        if (payload.containsKey("parameters")) {
+            lambda.getParameters().clear();
+            for (ParameterSpec ps : ast.convertList(payload.get("parameters"), ParameterSpec.class)) {
+                lambda.getParameters().add(ast.buildParameter(ps));
+            }
+        }
+        return "MODIFIED lambda expression";
+    }
+
+    private String handleLocalType(CompilationUnit cu, ChangeOperation op, TargetSpec target, Map<String, Object> payload) {
+        MemberContainer owner = resolveMemberContainer(cu, target);
+        com.github.javaparser.ast.stmt.BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);
+        String rawCode = ast.asString(payload.get("rawCode"));
+        if (rawCode == null || rawCode.isBlank()) {
+            throw new IllegalArgumentException("JAVA_LOCAL_TYPE requires payload.rawCode");
+        }
+        com.github.javaparser.ast.CompilationUnit tmp = ast.parseCompilationUnit(rawCode, "localType");
+        com.github.javaparser.ast.body.TypeDeclaration<?> localType = tmp.getTypes().stream().findFirst().orElseThrow(() -> new IllegalArgumentException("No type declaration found in rawCode"));
+        if (localType instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration cid) {
+            com.github.javaparser.ast.stmt.LocalClassDeclarationStmt stmt = new com.github.javaparser.ast.stmt.LocalClassDeclarationStmt(cid);
+            body.addStatement(stmt);
+            return "CREATED local class " + cid.getNameAsString();
+        } else if (localType instanceof com.github.javaparser.ast.body.RecordDeclaration rd) {
+            com.github.javaparser.ast.stmt.LocalRecordDeclarationStmt stmt = new com.github.javaparser.ast.stmt.LocalRecordDeclarationStmt(rd);
+            body.addStatement(stmt);
+            return "CREATED local record " + rd.getNameAsString();
+        }
+        throw new IllegalArgumentException("JAVA_LOCAL_TYPE supports only class or record");
+    }
+
+    private com.github.javaparser.ast.stmt.BlockStmt resolveCallableOrInitializerBody(MemberContainer owner, TargetSpec target, Map<String, Object> payload) {
+        if ("<clinit>".equals(target.name)) {
+            java.util.List<com.github.javaparser.ast.body.InitializerDeclaration> inits = findInitializers(owner.members(), true);
+            int idx = target.index != null ? target.index : 0;
+            if (idx < 0 || idx >= inits.size()) {
+                throw new IllegalStateException("Static initializer not found at index " + idx);
+            }
+            return inits.get(idx).getBody();
+        }
+        if ("<init>".equals(target.name) || (target.name != null && target.name.equals(owner.typeDeclaration().getNameAsString()))) {
+            if (Boolean.TRUE.equals(ast.asBoolean(payload.get("compact")))) {
+                return owner.members().stream().filter(m -> m instanceof com.github.javaparser.ast.body.CompactConstructorDeclaration).map(m -> ((com.github.javaparser.ast.body.CompactConstructorDeclaration) m).getBody()).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
+            }
+            return findConstructor(owner.members(), owner.label(), target.signature).getBody();
+        }
+        com.github.javaparser.ast.body.MethodDeclaration md = findMethod(owner.members(), owner.label(), target.name, target.signature);
+        return md.getBody().orElseThrow(() -> new IllegalStateException("Method has no body"));
+    }
+}

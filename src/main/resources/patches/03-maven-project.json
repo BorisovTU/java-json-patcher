@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Создание и модификация Maven-проекта",
+  "changes": [
+    {
+      "id": "mvn-create",
+      "action": "CREATE",
+      "targetType": "MAVEN_PROJECT",
+      "filePath": "pom.xml",
+      "payload": {
+        "groupId": "com.demo",
+        "artifactId": "maven-app",
+        "version": "1.0.0-SNAPSHOT",
+        "javaVersion": "21",
+        "dependencies": [
+          {
+            "groupId": "org.junit.jupiter",
+            "artifactId": "junit-jupiter",
+            "version": "5.11.4",
+            "scope": "test"
+          }
+        ],
+        "plugins": [
+          {
+            "groupId": "org.apache.maven.plugins",
+            "artifactId": "maven-surefire-plugin",
+            "version": "3.5.2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mvn-modify",
+      "action": "MODIFY",
+      "targetType": "MAVEN_PROJECT",
+      "filePath": "pom.xml",
+      "payload": {
+        "setProperties": {
+          "slf4j.version": "2.0.16"
+        },
+        "addDependencies": [
+          {
+            "groupId": "org.slf4j",
+            "artifactId": "slf4j-api",
+            "version": "${slf4j.version}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mvn-java-main",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/App.java",
+      "payload": {
+        "kind": "CLASS",
+        "packageName": "com.demo",
+        "name": "App",
+        "modifiers": ["public"],
+        "members": [
+          {
+            "memberType": "METHOD",
+            "modifiers": ["public", "static"],
+            "returnType": "String",
+            "name": "greeting",
+            "body": "{ return \"Maven OK\"; }"
+          }
+        ]
+      }
+    }
+  ]
+}

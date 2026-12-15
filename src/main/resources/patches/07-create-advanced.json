@@ -1,0 +1,113 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Создание @interface, package-info, CSV, TOML, XML и Java с комментариями",
+  "changes": [
+    {
+      "id": "csv-create",
+      "action": "CREATE",
+      "targetType": "CSV_FILE",
+      "filePath": "data/users.csv",
+      "payload": {
+        "headers": ["id", "name", "note"],
+        "rows": [
+          ["1", "Alice", "admin, owner"],
+          ["2", "Bob", "user"]
+        ]
+      }
+    },
+    {
+      "id": "toml-create",
+      "action": "CREATE",
+      "targetType": "TOML_FILE",
+      "filePath": "gradle/libs.versions.toml",
+      "payload": {
+        "sections": {
+          "versions": {
+            "junit": "5.11.4"
+          },
+          "libraries": {
+            "junit-jupiter": { "module": "org.junit.jupiter:junit-jupiter", "version.ref": "junit" }
+          }
+        }
+      }
+    },
+    {
+      "id": "xml-create",
+      "action": "CREATE",
+      "targetType": "XML_FILE",
+      "filePath": "src/main/resources/logback.xml",
+      "payload": {
+        "content": "<configuration><root level=\"INFO\"><appender-ref ref=\"STDOUT\"/></root></configuration>"
+      }
+    },
+    {
+      "id": "pkg-info-create",
+      "action": "CREATE",
+      "targetType": "JAVA_PACKAGE_INFO",
+      "filePath": "src/main/java/com/adv/package-info.java",
+      "payload": {
+        "packageName": "com.adv",
+        "javadoc": "Пакет для продвинутых тестов.",
+        "annotations": ["@Deprecated"]
+      }
+    },
+    {
+      "id": "ann-create",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/adv/Audited.java",
+      "payload": {
+        "kind": "ANNOTATION",
+        "packageName": "com.adv",
+        "imports": [
+          "java.lang.annotation.Retention",
+          "java.lang.annotation.RetentionPolicy"
+        ],
+        "annotations": ["@Retention(RetentionPolicy.RUNTIME)"],
+        "modifiers": ["public"],
+        "name": "Audited",
+        "members": [
+          {
+            "memberType": "ANNOTATION_MEMBER",
+            "type": "String",
+            "name": "value",
+            "defaultValue": "\"default\""
+          }
+        ]
+      }
+    },
+    {
+      "id": "service-create",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/adv/OldHandler.java",
+      "payload": {
+        "kind": "CLASS",
+        "packageName": "com.adv",
+        "imports": ["java.util.List"],
+        "annotations": ["@Audited(\"handler\")"],
+        "modifiers": ["public"],
+        "name": "OldHandler",
+        "members": [
+          {
+            "memberType": "INITIALIZER",
+            "staticInitializer": true,
+            "body": "{ /* static init */ }"
+          },
+          {
+            "memberType": "CONSTRUCTOR",
+            "modifiers": ["public"],
+            "body": "{}"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["public"],
+            "returnType": "String",
+            "name": "handle",
+            "body": "{\n    String prefix = \"ok\";\n    return prefix + \":done\";\n}"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,229 @@
+package ru.borisov.console.engine;
+
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.AnnotationDeclaration;
+import com.github.javaparser.ast.body.AnnotationMemberDeclaration;
+import com.github.javaparser.ast.body.CompactConstructorDeclaration;
+import com.github.javaparser.ast.body.EnumDeclaration;
+import com.github.javaparser.ast.body.InitializerDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.comments.BlockComment;
+import com.github.javaparser.ast.comments.Comment;
+import com.github.javaparser.ast.comments.LineComment;
+import com.github.javaparser.ast.comments.MarkdownComment;
+import com.github.javaparser.ast.comments.TraditionalJavadocComment;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.printer.DefaultPrettyPrinter;
+import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
+import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
+import com.github.javaparser.printer.configuration.Indentation;
+import ru.borisov.console.model.PatchModels.ActionType;
+import ru.borisov.console.model.PatchModels.ChangeOperation;
+import ru.borisov.console.model.PatchModels.TargetSpec;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public class JavaCommentProcessor {
+
+    private final AstHelper ast;
+
+    private final JavaPatchProcessor javaPatchProcessor;
+
+    private final DefaultPrettyPrinter printer;
+
+    public JavaCommentProcessor(AstHelper ast, JavaPatchProcessor javaPatchProcessor) {
+        this.ast = ast;
+        this.javaPatchProcessor = javaPatchProcessor;
+        DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
+        cfg.addOption(new DefaultConfigurationOption(DefaultPrinterConfiguration.ConfigOption.INDENTATION, new Indentation(Indentation.IndentType.SPACES, 4)));
+        this.printer = new DefaultPrettyPrinter(cfg);
+    }
+
+    public String apply(Path file, ChangeOperation op, ProjectWorkspace workspace) throws IOException {
+        if (!workspace.exists(file)) {
+            throw new IllegalStateException("Java file not found: " + file);
+        }
+        Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
+        TargetSpec target = op.target != null ? op.target : new TargetSpec();
+        String source = workspace.readString(file);
+        CompilationUnit cu = ast.parseCompilationUnit(source, file.toString());
+        String scope = ast.asString(payload.getOrDefault("scope", "MEMBER")).toUpperCase(Locale.ROOT);
+        if ("FILE_HEADER".equals(scope)) {
+            if (op.action == ActionType.DELETE) {
+                cu.removeComment();
+            } else {
+                cu.setComment(buildComment(payload));
+            }
+            workspace.writeString(file, printer.print(cu));
+            return op.action + " file header comment in " + op.filePath;
+        }
+        if ("PACKAGE".equals(scope)) {
+            com.github.javaparser.ast.PackageDeclaration pd = cu.getPackageDeclaration().orElseThrow(() -> new IllegalStateException("No package declaration in " + op.filePath));
+            if (op.action == ActionType.DELETE) {
+                pd.removeComment();
+            } else {
+                pd.setComment(buildComment(payload));
+            }
+            workspace.writeString(file, printer.print(cu));
+            return op.action + " package comment in " + op.filePath;
+        }
+        Node targetNode = resolveCommentTarget(cu, target, scope, payload);
+        if (op.action == ActionType.DELETE) {
+            targetNode.removeComment();
+        } else {
+            targetNode.setComment(buildComment(payload));
+        }
+        workspace.writeString(file, printer.print(cu));
+        return op.action + " comment on " + scope + " in " + op.filePath;
+    }
+
+    private Node resolveCommentTarget(CompilationUnit cu, TargetSpec target, String scope, Map<String, Object> payload) {
+        TypeDeclaration<?> owner = javaPatchProcessor.resolveTypePublic(cu, target.enclosingType);
+        return switch(scope) {
+            case "TYPE" ->
+                owner;
+            case "FIELD" ->
+                javaPatchProcessor.findFieldPublic(owner, target.name);
+            case "METHOD" ->
+                javaPatchProcessor.findMethodPublic(owner, target.name, target.signature);
+            case "CONSTRUCTOR" ->
+                javaPatchProcessor.findConstructorPublic(owner, target.signature);
+            case "COMPACT_CONSTRUCTOR" ->
+                owner.getMembers().stream().filter(m -> m instanceof CompactConstructorDeclaration).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found in " + owner.getNameAsString()));
+            case "ANNOTATION_MEMBER" ->
+                {
+                    if (!(owner instanceof AnnotationDeclaration ad)) {
+                        throw new IllegalArgumentException(owner.getNameAsString() + " is not an @interface");
+                    }
+                    yield ad.getMembers().stream().filter(m -> m instanceof AnnotationMemberDeclaration amd && amd.getNameAsString().equals(target.name)).findFirst().orElseThrow(() -> new IllegalStateException("Annotation member not found: " + target.name));
+                }
+            case "ENUM_CONSTANT" ->
+                {
+                    if (!(owner instanceof EnumDeclaration ed)) {
+                        throw new IllegalArgumentException(owner.getNameAsString() + " is not an enum");
+                    }
+                    yield ed.getEntries().stream().filter(e -> e.getNameAsString().equals(target.name)).findFirst().orElseThrow(() -> new IllegalStateException("Enum constant not found: " + target.name));
+                }
+            case "STATEMENT" ->
+                resolveStatementTarget(owner, target, payload);
+            case "INITIALIZER" ->
+                {
+                    boolean isStatic = "<clinit>".equals(target.name) || Boolean.TRUE.equals(ast.asBoolean(payload.get("static")));
+                    boolean isInstance = "<init-block>".equals(target.name) || Boolean.FALSE.equals(ast.asBoolean(payload.get("static")));
+                    int idx = target.index != null ? target.index : 0;
+                    if (isStatic) {
+                        List<com.github.javaparser.ast.body.InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, true);
+                        if (idx < 0 || idx >= inits.size()) {
+                            throw new IllegalStateException("Static initializer not found at index " + idx + " in " + owner.getNameAsString());
+                        }
+                        yield inits.get(idx);
+                    } else if (isInstance) {
+                        List<com.github.javaparser.ast.body.InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, false);
+                        if (idx < 0 || idx >= inits.size()) {
+                            throw new IllegalStateException("Instance initializer not found at index " + idx + " in " + owner.getNameAsString());
+                        }
+                        yield inits.get(idx);
+                    } else {
+                        List<com.github.javaparser.ast.body.InitializerDeclaration> staticInits = javaPatchProcessor.findInitializersPublic(owner, true);
+                        if (idx < staticInits.size()) {
+                            yield staticInits.get(idx);
+                        }
+                        List<com.github.javaparser.ast.body.InitializerDeclaration> instanceInits = javaPatchProcessor.findInitializersPublic(owner, false);
+                        if (idx < instanceInits.size()) {
+                            yield instanceInits.get(idx);
+                        }
+                        throw new IllegalStateException("Initializer not found at index " + idx + " in " + owner.getNameAsString());
+                    }
+                }
+            default ->
+                throw new IllegalArgumentException("Unsupported JAVA_COMMENT scope: " + scope);
+        };
+    }
+
+    private Statement resolveStatementTarget(TypeDeclaration<?> owner, TargetSpec target, Map<String, Object> payload) {
+        String anchor = ast.asString(payload.get("statementMatch"));
+        if ((anchor == null || anchor.isBlank()) && target.statementMatch != null) {
+            anchor = target.statementMatch;
+        }
+        if (anchor == null || anchor.isBlank()) {
+            throw new IllegalArgumentException("scope=STATEMENT requires payload.statementMatch");
+        }
+        BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);
+        String finalAnchor = anchor;
+        List<Statement> candidates = body.findAll(Statement.class).stream().filter(s -> !(s instanceof BlockStmt)).filter(s -> s.toString().contains(finalAnchor)).filter(s -> s.getChildNodes().stream().noneMatch(child -> hasMatchingStatementDescendant(child, finalAnchor))).toList();
+        if (candidates.isEmpty()) {
+            throw new IllegalStateException("Statement matching '" + anchor + "' not found");
+        }
+        Integer stmtIdx = payload.containsKey("statementIndex") ? ast.asInteger(payload.get("statementIndex")) : target.statementIndex;
+        int idx = stmtIdx != null ? stmtIdx : 0;
+        if (idx < 0 || idx >= candidates.size()) {
+            throw new IllegalStateException("Statement index " + idx + " out of bounds for '" + anchor + "' (matches=" + candidates.size() + ")");
+        }
+        return candidates.get(idx);
+    }
+
+    private boolean hasMatchingStatementDescendant(Node node, String anchor) {
+        if (node instanceof Statement s && !(s instanceof BlockStmt) && s.toString().contains(anchor)) {
+            return true;
+        }
+        for (Node child : node.getChildNodes()) {
+            if (hasMatchingStatementDescendant(child, anchor)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private BlockStmt resolveCallableOrInitializerBody(TypeDeclaration<?> owner, TargetSpec target, Map<String, Object> payload) {
+        if ("<clinit>".equals(target.name)) {
+            List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, true);
+            int idx = target.index != null ? target.index : 0;
+            if (idx < 0 || idx >= inits.size()) {
+                throw new IllegalStateException("Static initializer not found at index " + idx);
+            }
+            return inits.get(idx).getBody();
+        }
+        if ("<init>".equals(target.name) || (target.name != null && target.name.equals(owner.getNameAsString()))) {
+            if (Boolean.TRUE.equals(ast.asBoolean(payload.get("compact")))) {
+                return owner.getMembers().stream().filter(m -> m instanceof CompactConstructorDeclaration).map(m -> ((CompactConstructorDeclaration) m).getBody()).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
+            }
+            return javaPatchProcessor.findConstructorPublic(owner, target.signature).getBody();
+        }
+        if ("<init-block>".equals(target.name)) {
+            List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, false);
+            int idx = target.index != null ? target.index : 0;
+            if (idx < 0 || idx >= inits.size()) {
+                throw new IllegalStateException("Instance initializer not found at index " + idx);
+            }
+            return inits.get(idx).getBody();
+        }
+        MethodDeclaration md = javaPatchProcessor.findMethodPublic(owner, target.name, target.signature);
+        return md.getBody().orElseThrow(() -> new IllegalStateException("Method has no body"));
+    }
+
+    private Comment buildComment(Map<String, Object> payload) {
+        String text = ast.asString(payload.get("text"));
+        if (text == null) {
+            throw new IllegalArgumentException("JAVA_COMMENT requires payload.text");
+        }
+        String kind = ast.asString(payload.getOrDefault("kind", "JAVADOC")).toUpperCase(Locale.ROOT);
+        return switch(kind) {
+            case "JAVADOC" ->
+                new TraditionalJavadocComment(text);
+            case "MARKDOWN" ->
+                new MarkdownComment(ast.formatMarkdownContent(text));
+            case "LINE" ->
+                new LineComment(" " + text.replace("\n", " "));
+            case "BLOCK" ->
+                new BlockComment(" " + text + " ");
+            default ->
+                throw new IllegalArgumentException("Unsupported comment kind: " + kind);
+        };
+    }
+}

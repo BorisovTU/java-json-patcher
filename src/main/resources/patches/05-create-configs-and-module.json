@@ -1,0 +1,116 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Создание docker-compose.yaml, application.yaml, application.properties, Dockerfile и JPMS-модуля",
+  "changes": [
+    {
+      "id": "yaml-compose-create",
+      "action": "CREATE",
+      "targetType": "YAML_FILE",
+      "filePath": "docker-compose.yaml",
+      "payload": {
+        "data": {
+          "services": {
+            "app": {
+              "build": ".",
+              "ports": ["8080:8080"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "yaml-app-create",
+      "action": "CREATE",
+      "targetType": "YAML_FILE",
+      "filePath": "src/main/resources/application.yaml",
+      "payload": {
+        "content": "server:\n  port: 8080\nspring:\n  h2:\n    console:\n      enabled: true\n"
+      }
+    },
+    {
+      "id": "props-create",
+      "action": "CREATE",
+      "targetType": "PROPERTIES_FILE",
+      "filePath": "src/main/resources/application.properties",
+      "payload": {
+        "content": "# App settings\nserver.port=8080\napp.legacy=true\n"
+      }
+    },
+    {
+      "id": "dockerfile-create",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "Dockerfile",
+      "payload": {
+        "lines": [
+          "FROM eclipse-temurin:21-jre",
+          "WORKDIR /app",
+          "COPY target/app.jar app.jar",
+          "EXPOSE 8080",
+          "ENTRYPOINT [\"java\", \"-jar\", \"app.jar\"]"
+        ]
+      }
+    },
+    {
+      "id": "module-create",
+      "action": "CREATE",
+      "targetType": "JAVA_MODULE",
+      "filePath": "src/main/java/module-info.java",
+      "payload": {
+        "name": "com.demo.mod",
+        "requires": ["java.logging"],
+        "exports": ["com.demo.mod"]
+      }
+    },
+    {
+      "id": "greeter-iface",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/mod/Greeter.java",
+      "payload": {
+        "kind": "INTERFACE",
+        "packageName": "com.demo.mod",
+        "name": "Greeter",
+        "modifiers": ["public"],
+        "members": [
+          {
+            "memberType": "METHOD",
+            "returnType": "String",
+            "name": "greet"
+          }
+        ]
+      }
+    },
+    {
+      "id": "greeter-impl",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/demo/mod/impl/DefaultGreeter.java",
+      "payload": {
+        "kind": "CLASS",
+        "packageName": "com.demo.mod.impl",
+        "imports": ["com.demo.mod.Greeter", "java.util.logging.Logger"],
+        "name": "DefaultGreeter",
+        "modifiers": ["public"],
+        "implementsTypes": ["Greeter"],
+        "members": [
+          {
+            "memberType": "FIELD",
+            "modifiers": ["private", "static", "final"],
+            "type": "Logger",
+            "name": "LOG",
+            "initializer": "Logger.getLogger(DefaultGreeter.class.getName())"
+          },
+          {
+            "memberType": "METHOD",
+            "annotations": ["@Override"],
+            "modifiers": ["public"],
+            "returnType": "String",
+            "name": "greet",
+            "body": "{ LOG.info(\"greeting\"); return \"hello\"; }"
+          }
+        ]
+      }
+    }
+  ]
+}
