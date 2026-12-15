@@ -1,23 +1,268 @@
 {
   "schemaVersion": "1.0",
-  "description": "Fix <init-block> handling in JavaCommentProcessor.resolveCallableOrInitializerBody",
+  "description": "Исправление внутриметодовых таргетов, валидации, строковых FQN, allowBeforeSuper и добавление интеграционных тестов",
   "changes": [
     {
-      "id": "fix-init-block-in-comment-processor-resolve-body",
+      "id": "add-allow-before-super-field",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/console/model/PatchModels.java",
+      "target": {
+        "enclosingType": "PatchModels.StatementPatchSpec"
+      },
+      "payload": {
+        "ifNotExists": true,
+        "modifiers": ["public"],
+        "type": "Boolean",
+        "name": "allowBeforeSuper"
+      }
+    },
+    {
+      "id": "allow-before-super-in-validator",
       "action": "MODIFY",
       "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
+      "filePath": "src/main/java/ru/borisov/console/engine/PayloadValidator.java",
       "target": {
-        "enclosingType": "JavaCommentProcessor",
-        "name": "resolveCallableOrInitializerBody",
-        "signature": "(TypeDeclaration<?>, TargetSpec, Map<String, Object>)"
+        "enclosingType": "PayloadValidator",
+        "name": "buildAllowedKeys",
+        "signature": "()"
       },
       "payload": {
         "bodyReplacements": [
           {
-            "find": "MethodDeclaration md = javaPatchProcessor.findMethodPublic(owner, target.name, target.signature);",
-            "replace": "if (\"<init-block>\".equals(target.name)) {\n            List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, false);\n            int idx = target.index != null ? target.index : 0;\n            if (idx < 0 || idx >= inits.size()) {\n                throw new IllegalStateException(\"Instance initializer not found at index \" + idx);\n            }\n            return inits.get(idx).getBody();\n        }\n        MethodDeclaration md = javaPatchProcessor.findMethodPublic(owner, target.name, target.signature);",
+            "find": "        // JAVA_STATEMENT\n        putJava(m, TargetType.JAVA_STATEMENT, ActionType.CREATE, \"operation\", \"statementMatch\", \"statementIndex\", \"code\", \"resources\", \"catchTypes\", \"catchVariable\", \"catchBody\", \"catchClauses\", \"finallyBody\", \"compact\", \"convertExpressionToBlock\");\n        putJava(m, TargetType.JAVA_STATEMENT, ActionType.MODIFY, \"operation\", \"statementMatch\", \"statementIndex\", \"code\", \"resources\", \"catchTypes\", \"catchVariable\", \"catchBody\", \"catchClauses\", \"finallyBody\", \"compact\", \"convertExpressionToBlock\");",
+            "replace": "        // JAVA_STATEMENT\n        putJava(m, TargetType.JAVA_STATEMENT, ActionType.CREATE, \"operation\", \"statementMatch\", \"statementIndex\", \"code\", \"resources\", \"catchTypes\", \"catchVariable\", \"catchBody\", \"catchClauses\", \"finallyBody\", \"compact\", \"convertExpressionToBlock\", \"allowBeforeSuper\");\n        putJava(m, TargetType.JAVA_STATEMENT, ActionType.MODIFY, \"operation\", \"statementMatch\", \"statementIndex\", \"code\", \"resources\", \"catchTypes\", \"catchVariable\", \"catchBody\", \"catchClauses\", \"finallyBody\", \"compact\", \"convertExpressionToBlock\", \"allowBeforeSuper\");",
             "mustMatchOnce": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "validate-new-targets-required-fields",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/PayloadValidator.java",
+      "target": {
+        "enclosingType": "PayloadValidator",
+        "name": "validateRequiredFields",
+        "signature": "(ChangeOperation, Map<String, Object>, String)"
+      },
+      "payload": {
+        "body": "{\n    TargetSpec target = op.target;\n    switch (op.targetType) {\n        case SQL_FILE -> {\n            if (op.action == ActionType.CREATE) requireAnyKey(payload, stepLabel, \"content\");\n        }\n        case YAML_FILE -> {\n            if (op.action == ActionType.CREATE) requireAnyKey(payload, stepLabel, \"content\", \"data\");\n        }\n        case PROPERTIES_FILE -> {\n            if (op.action == ActionType.CREATE) requireAnyKey(payload, stepLabel, \"content\", \"properties\");\n        }\n        case CSV_FILE -> {\n            if (op.action == ActionType.CREATE) requireAnyKey(payload, stepLabel, \"content\", \"headers\", \"rows\");\n        }\n        case TOML_FILE -> {\n            if (op.action == ActionType.CREATE) requireAnyKey(payload, stepLabel, \"content\", \"sections\");\n        }\n        case XML_FILE -> {\n            if (op.action == ActionType.CREATE) requireAnyKey(payload, stepLabel, \"content\");\n        }\n        case TEXT_FILE -> {\n            if (op.action == ActionType.CREATE) requireAnyKey(payload, stepLabel, \"content\", \"lines\");\n        }\n        case MAVEN_PROJECT -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"artifactId\");\n                if (!payload.containsKey(\"parent\")) {\n                    requireKey(payload, stepLabel, \"groupId\");\n                }\n            }\n        }\n        case JAVA_MODULE -> {\n            if (op.action == ActionType.CREATE) requireKey(payload, stepLabel, \"name\");\n        }\n        case JAVA_PACKAGE_INFO -> {\n            if (op.action == ActionType.CREATE) requireKey(payload, stepLabel, \"packageName\");\n        }\n        case JAVA_TYPE -> {\n            if (op.action == ActionType.CREATE && !payload.containsKey(\"rawCode\")) {\n                requireKey(payload, stepLabel, \"name\");\n            }\n        }\n        case JAVA_IMPORT -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"importName\");\n            } else if (op.action == ActionType.DELETE && !isTruthy(payload.get(\"removeUnused\"))) {\n                requireKey(payload, stepLabel, \"importName\");\n            }\n        }\n        case JAVA_FIELD -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"type\");\n                requireKey(payload, stepLabel, \"name\");\n            } else {\n                requireTargetName(target, stepLabel, op.targetType);\n            }\n        }\n        case JAVA_RECORD_COMPONENT -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"type\");\n                requireKey(payload, stepLabel, \"name\");\n            } else if (target == null || ((target.name == null || target.name.isBlank()) && target.index == null)) {\n                throw new IllegalArgumentException(\"[\" + stepLabel + \"] JAVA_RECORD_COMPONENT \" + op.action + \" requires target.name or target.index\");\n            }\n        }\n        case JAVA_ENUM_CONSTANT -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"name\");\n            } else {\n                requireTargetName(target, stepLabel, op.targetType);\n            }\n        }\n        case JAVA_ANNOTATION_MEMBER -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"type\");\n                requireKey(payload, stepLabel, \"name\");\n            } else {\n                requireTargetName(target, stepLabel, op.targetType);\n            }\n        }\n        case JAVA_METHOD -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"name\");\n            } else {\n                requireTargetName(target, stepLabel, op.targetType);\n            }\n        }\n        case JAVA_PARAMETER -> {\n            if (op.action == ActionType.CREATE) {\n                requireKey(payload, stepLabel, \"type\");\n                if (!isTruthy(payload.get(\"receiver\"))) {\n                    requireKey(payload, stepLabel, \"name\");\n                }\n            }\n        }\n        case JAVA_COMMENT -> {\n            if (op.action == ActionType.CREATE || op.action == ActionType.MODIFY) {\n                requireKey(payload, stepLabel, \"text\");\n            }\n        }\n        case JAVA_STATEMENT -> requireKey(payload, stepLabel, \"operation\");\n        case JAVA_LOCAL_VARIABLE -> {\n            boolean hasTargetVar = target != null && target.variableName != null && !target.variableName.isBlank();\n            Object payloadVar = payload.get(\"targetName\");\n            boolean hasPayloadVar = payloadVar != null && !String.valueOf(payloadVar).isBlank();\n            if (!hasTargetVar && !hasPayloadVar) {\n                throw new IllegalArgumentException(\"[\" + stepLabel + \"] JAVA_LOCAL_VARIABLE requires target.variableName or payload.targetName\");\n            }\n        }\n        case JAVA_CATCH_CLAUSE -> {\n            boolean hasTargetEx = target != null && target.exceptionVariable != null && !target.exceptionVariable.isBlank();\n            Object payloadEx = payload.get(\"exceptionVariable\");\n            boolean hasPayloadEx = payloadEx != null && !String.valueOf(payloadEx).isBlank();\n            if (!hasTargetEx && !hasPayloadEx) {\n                throw new IllegalArgumentException(\"[\" + stepLabel + \"] JAVA_CATCH_CLAUSE requires target.exceptionVariable or payload.exceptionVariable\");\n            }\n        }\n        case JAVA_SWITCH_ENTRY -> {\n            if (op.action == ActionType.DELETE) {\n                boolean hasTargetLbl = target != null && target.switchLabel != null && !target.switchLabel.isBlank();\n                Object payloadLbl = payload.get(\"label\");\n                boolean hasPayloadLbl = payloadLbl != null && !String.valueOf(payloadLbl).isBlank();\n                if (!hasTargetLbl && !hasPayloadLbl) {\n                    throw new IllegalArgumentException(\"[\" + stepLabel + \"] JAVA_SWITCH_ENTRY DELETE requires target.switchLabel or payload.label\");\n                }\n            }\n        }\n        case JAVA_LOCAL_TYPE -> requireKey(payload, stepLabel, \"rawCode\");\n        default -> {\n        }\n    }\n}"
+      }
+    },
+    {
+      "id": "support-allow-before-super-in-statement-processor",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaStatementProcessor.java",
+      "target": {
+        "enclosingType": "JavaStatementProcessor",
+        "name": "applyOnUnit",
+        "signature": "(CompilationUnit, TargetSpec, StatementPatchSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "body": "{\n    MemberContainer owner = javaPatchProcessor.resolveMemberContainerPublic(cu, target);\n    CallableBody callableBody = resolveCallableOrInitializerBody(owner, target, payload);\n    BlockStmt body = callableBody.body();\n    String summary = switch (spec.operation) {\n        case PREPEND -> {\n            NodeList<Statement> newStmts = parseStatements(spec.code);\n            int insertPos = 0;\n            if (!Boolean.TRUE.equals(spec.allowBeforeSuper)\n                    && callableBody.isConstructor()\n                    && !body.getStatements().isEmpty()\n                    && body.getStatement(0) instanceof ExplicitConstructorInvocationStmt) {\n                insertPos = 1;\n            }\n            for (int i = 0; i < newStmts.size(); i++) {\n                body.getStatements().add(insertPos + i, newStmts.get(i));\n            }\n            yield \"PREPEND \" + newStmts.size() + \" statement(s)\";\n        }\n        case APPEND -> {\n            NodeList<Statement> newStmts = parseStatements(spec.code);\n            body.getStatements().addAll(newStmts);\n            yield \"APPEND \" + newStmts.size() + \" statement(s)\";\n        }\n        case INSERT_BEFORE, INSERT_AFTER, REPLACE, DELETE, WRAP_TRY_CATCH -> {\n            Statement targetStmt = resolveStatementTarget(body, target, spec);\n            yield applyRelativeToStatement(targetStmt, spec);\n        }\n    };\n    if (Boolean.TRUE.equals(ast.asBoolean(payload.get(\"removeUnusedImports\")))) {\n        ast.removeUnusedImports(cu);\n    }\n    if (payload.containsKey(\"moveToPackage\")) {\n        String newPkg = ast.asString(payload.get(\"moveToPackage\"));\n        if (newPkg == null || newPkg.isBlank()) cu.removePackageDeclaration();\n        else cu.setPackageDeclaration(newPkg);\n    }\n    return summary;\n}"
+      }
+    },
+    {
+      "id": "fix-java-patch-processor-body-resolution",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaPatchProcessor.java",
+      "target": {
+        "enclosingType": "JavaPatchProcessor",
+        "name": "resolveCallableOrInitializerBody",
+        "signature": "(MemberContainer, TargetSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "body": "{\n    if (\"<clinit>\".equals(target.name)) {\n        List<InitializerDeclaration> inits = findInitializers(owner.members(), true);\n        int idx = target.index != null ? target.index : 0;\n        if (idx < 0 || idx >= inits.size()) {\n            throw new IllegalStateException(\"Static initializer not found at index \" + idx);\n        }\n        return inits.get(idx).getBody();\n    }\n    if (\"<init-block>\".equals(target.name)) {\n        List<InitializerDeclaration> inits = findInitializers(owner.members(), false);\n        int idx = target.index != null ? target.index : 0;\n        if (idx < 0 || idx >= inits.size()) {\n            throw new IllegalStateException(\"Instance initializer not found at index \" + idx);\n        }\n        return inits.get(idx).getBody();\n    }\n    String ownerSimple = owner.typeDeclaration() != null ? owner.typeDeclaration().getNameAsString() : null;\n    if (\"<init>\".equals(target.name) || (target.name != null && target.name.equals(ownerSimple))) {\n        if (Boolean.TRUE.equals(ast.asBoolean(payload.get(\"compact\")))) {\n            return owner.members().stream()\n                    .filter(m -> m instanceof CompactConstructorDeclaration)\n                    .map(m -> ((CompactConstructorDeclaration) m).getBody())\n                    .findFirst()\n                    .orElseThrow(() -> new IllegalStateException(\"Compact constructor not found\"));\n        }\n        return findConstructor(owner.members(), owner.label(), target.signature).getBody();\n    }\n    MethodDeclaration md = findMethod(owner.members(), owner.label(), target.name, target.signature);\n    return md.getBody().orElseThrow(() -> new IllegalStateException(\"Method has no body\"));\n}"
+      }
+    },
+    {
+      "id": "fix-find-local-type-in-members",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaPatchProcessor.java",
+      "target": {
+        "enclosingType": "JavaPatchProcessor",
+        "name": "findLocalTypeInMembers",
+        "signature": "(NodeList<BodyDeclaration<?>>, String)"
+      },
+      "payload": {
+        "body": "{\n    for (BodyDeclaration<?> member : members) {\n        for (TypeDeclaration<?> td : member.findAll(TypeDeclaration.class)) {\n            boolean isDirectLocal = td.getParentNode()\n                    .map(p -> p instanceof com.github.javaparser.ast.stmt.Statement)\n                    .orElse(false);\n            if (isDirectLocal && td.getNameAsString().equals(localTypeName)) {\n                return td;\n            }\n        }\n    }\n    throw new IllegalStateException(\"Local type not found: \" + localTypeName);\n}"
+      }
+    },
+    {
+      "id": "fix-handle-local-type",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaPatchProcessor.java",
+      "target": {
+        "enclosingType": "JavaPatchProcessor",
+        "name": "handleLocalType",
+        "signature": "(CompilationUnit, ChangeOperation, TargetSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "body": "{\n    MemberContainer owner = resolveMemberContainer(cu, target);\n    BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);\n    String rawCode = ast.asString(payload.get(\"rawCode\"));\n    if (rawCode == null || rawCode.isBlank()) {\n        throw new IllegalArgumentException(\"JAVA_LOCAL_TYPE requires payload.rawCode\");\n    }\n    BlockStmt parsed = ast.parseBlock(\"{\\n\" + rawCode + \"\\n}\");\n    if (parsed.getStatements().isEmpty()) {\n        throw new IllegalArgumentException(\"No local type declaration found in rawCode\");\n    }\n    com.github.javaparser.ast.stmt.Statement stmt = parsed.getStatement(0).clone();\n    TypeDeclaration<?> localTd = stmt.findAll(TypeDeclaration.class).stream()\n            .filter(td -> td.getParentNode().map(p -> p == stmt).orElse(false))\n            .findFirst()\n            .orElseThrow(() -> new IllegalArgumentException(\"JAVA_LOCAL_TYPE rawCode must declare a local class, interface, record, or enum\"));\n    if (op.placement != null && op.placement.strategy == PlacementStrategy.START) {\n        body.getStatements().add(0, stmt);\n    } else if (op.placement != null && op.placement.strategy == PlacementStrategy.AT_INDEX && op.placement.index != null) {\n        int idx = Math.max(0, Math.min(op.placement.index, body.getStatements().size()));\n        body.getStatements().add(idx, stmt);\n    } else {\n        body.addStatement(stmt);\n    }\n    return \"CREATED local type \" + localTd.getNameAsString();\n}"
+      }
+    },
+    {
+      "id": "fix-handle-local-variable",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaPatchProcessor.java",
+      "target": {
+        "enclosingType": "JavaPatchProcessor",
+        "name": "handleLocalVariable",
+        "signature": "(CompilationUnit, ChangeOperation, TargetSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "body": "{\n    MemberContainer owner = resolveMemberContainer(cu, target);\n    BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);\n    String varName = target.variableName != null ? target.variableName : ast.asString(payload.get(\"targetName\"));\n    if (varName == null || varName.isBlank()) {\n        throw new IllegalArgumentException(\"JAVA_LOCAL_VARIABLE requires target.variableName or payload.targetName\");\n    }\n    List<VariableDeclarator> candidates = body.findAll(VariableDeclarator.class).stream()\n            .filter(v -> v.getNameAsString().equals(varName))\n            .filter(v -> target.statementMatch == null || target.statementMatch.isBlank()\n                    || v.findAncestor(com.github.javaparser.ast.stmt.Statement.class)\n                            .map(s -> s.toString().contains(target.statementMatch))\n                            .orElse(false))\n            .toList();\n    if (candidates.isEmpty()) {\n        throw new IllegalStateException(\"Local variable '\" + varName + \"' not found\");\n    }\n    int idx = target.index != null ? target.index : 0;\n    if (idx < 0 || idx >= candidates.size()) {\n        throw new IllegalStateException(\"Local variable '\" + varName + \"' index \" + idx + \" out of bounds (matches=\" + candidates.size() + \")\");\n    }\n    VariableDeclarator vd = candidates.get(idx);\n    if (payload.containsKey(\"type\")) {\n        vd.setType(ast.parseType(ast.asString(payload.get(\"type\"))));\n    }\n    if (payload.containsKey(\"initializer\")) {\n        vd.setInitializer(ast.parseInitializerExpression(ast.asString(payload.get(\"initializer\"))));\n    }\n    if (payload.containsKey(\"newName\")) {\n        vd.setName(ast.asString(payload.get(\"newName\")));\n    }\n    return \"MODIFIED local variable \" + varName;\n}"
+      }
+    },
+    {
+      "id": "fix-handle-catch-clause",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaPatchProcessor.java",
+      "target": {
+        "enclosingType": "JavaPatchProcessor",
+        "name": "handleCatchClause",
+        "signature": "(CompilationUnit, ChangeOperation, TargetSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "body": "{\n    MemberContainer owner = resolveMemberContainer(cu, target);\n    BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);\n    String exVar = target.exceptionVariable != null ? target.exceptionVariable : ast.asString(payload.get(\"exceptionVariable\"));\n    if (exVar == null || exVar.isBlank()) {\n        throw new IllegalArgumentException(\"JAVA_CATCH_CLAUSE requires target.exceptionVariable or payload.exceptionVariable\");\n    }\n    List<com.github.javaparser.ast.stmt.CatchClause> candidates = body.findAll(com.github.javaparser.ast.stmt.CatchClause.class).stream()\n            .filter(c -> c.getParameter().getNameAsString().equals(exVar))\n            .toList();\n    if (candidates.isEmpty()) {\n        throw new IllegalStateException(\"Catch clause for variable '\" + exVar + \"' not found\");\n    }\n    int idx = target.index != null ? target.index : 0;\n    if (idx < 0 || idx >= candidates.size()) {\n        throw new IllegalStateException(\"Catch clause index \" + idx + \" out of bounds (matches=\" + candidates.size() + \")\");\n    }\n    com.github.javaparser.ast.stmt.CatchClause cc = candidates.get(idx);\n    if (payload.containsKey(\"addExceptionTypes\")) {\n        List<String> types = ast.asStringList(payload.get(\"addExceptionTypes\"));\n        com.github.javaparser.ast.type.Type currentType = cc.getParameter().getType();\n        NodeList<ReferenceType> unionElements = new NodeList<>();\n        if (currentType instanceof com.github.javaparser.ast.type.UnionType ut) {\n            unionElements.addAll(ut.getElements());\n        } else if (currentType instanceof ReferenceType rt) {\n            unionElements.add(rt);\n        }\n        for (String t : types) {\n            com.github.javaparser.ast.type.Type parsed = ast.parseType(t);\n            if (parsed instanceof ReferenceType rt) {\n                String norm = ast.normalizeSig(rt.asString());\n                boolean exists = unionElements.stream().anyMatch(e -> ast.normalizeSig(e.asString()).equals(norm));\n                if (!exists) {\n                    unionElements.add(rt);\n                }\n            }\n        }\n        cc.getParameter().setType(unionElements.size() == 1 ? unionElements.get(0) : new com.github.javaparser.ast.type.UnionType(unionElements));\n    }\n    return \"MODIFIED catch clause for \" + exVar;\n}"
+      }
+    },
+    {
+      "id": "fix-handle-switch-entry",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaPatchProcessor.java",
+      "target": {
+        "enclosingType": "JavaPatchProcessor",
+        "name": "handleSwitchEntry",
+        "signature": "(CompilationUnit, ChangeOperation, TargetSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "body": "{\n    MemberContainer owner = resolveMemberContainer(cu, target);\n    BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);\n    String label = target.switchLabel != null ? target.switchLabel : ast.asString(payload.get(\"label\"));\n    List<com.github.javaparser.ast.Node> switches = body.findAll(com.github.javaparser.ast.Node.class).stream()\n            .filter(n -> n instanceof com.github.javaparser.ast.stmt.SwitchStmt || n instanceof com.github.javaparser.ast.expr.SwitchExpr)\n            .toList();\n    if (switches.isEmpty()) {\n        throw new IllegalStateException(\"No switch statement or expression found\");\n    }\n    int switchIdx = target.index != null ? target.index : 0;\n    if (switchIdx < 0 || switchIdx >= switches.size()) {\n        throw new IllegalStateException(\"Switch index \" + switchIdx + \" out of bounds (found=\" + switches.size() + \")\");\n    }\n    com.github.javaparser.ast.Node sw = switches.get(switchIdx);\n    NodeList<com.github.javaparser.ast.stmt.SwitchEntry> entries = (sw instanceof com.github.javaparser.ast.stmt.SwitchStmt ss)\n            ? ss.getEntries()\n            : ((com.github.javaparser.ast.expr.SwitchExpr) sw).getEntries();\n    if (op.action == ActionType.CREATE) {\n        com.github.javaparser.ast.stmt.SwitchEntry newEntry = new com.github.javaparser.ast.stmt.SwitchEntry();\n        if (label != null && !label.isBlank() && !\"default\".equalsIgnoreCase(label.trim())) {\n            newEntry.getLabels().add(ast.parseExpression(label));\n        }\n        boolean arrowStyle = sw instanceof com.github.javaparser.ast.expr.SwitchExpr\n                || entries.stream().anyMatch(e -> e.getType() != com.github.javaparser.ast.stmt.SwitchEntry.Type.STATEMENT_GROUP);\n        String code = ast.asString(payload.get(\"code\"));\n        if (arrowStyle) {\n            newEntry.setType(com.github.javaparser.ast.stmt.SwitchEntry.Type.BLOCK);\n            if (code != null && !code.isBlank()) {\n                newEntry.getStatements().add(ast.parseBlock(code));\n            } else {\n                newEntry.getStatements().add(new BlockStmt());\n            }\n        } else if (code != null && !code.isBlank()) {\n            BlockStmt parsed = ast.parseBlock(code);\n            newEntry.getStatements().addAll(parsed.getStatements());\n        }\n        if (!newEntry.getLabels().isEmpty() && !entries.isEmpty() && entries.get(entries.size() - 1).getLabels().isEmpty()) {\n            entries.add(entries.size() - 1, newEntry);\n        } else {\n            entries.add(newEntry);\n        }\n        return \"CREATED switch entry for label \" + (label != null ? label : \"default\");\n    } else if (op.action == ActionType.DELETE) {\n        if (label == null || label.isBlank()) {\n            throw new IllegalArgumentException(\"JAVA_SWITCH_ENTRY DELETE requires label\");\n        }\n        boolean isDefault = \"default\".equalsIgnoreCase(label.trim());\n        boolean removed = entries.removeIf(e -> isDefault\n                ? e.getLabels().isEmpty()\n                : e.getLabels().stream().anyMatch(l -> l.toString().equals(label)));\n        if (!removed) {\n            throw new IllegalStateException(\"Switch entry with label '\" + label + \"' not found\");\n        }\n        return \"DELETED switch entry for label \" + label;\n    }\n    throw new UnsupportedOperationException(\"JAVA_SWITCH_ENTRY supports only CREATE or DELETE\");\n}"
+      }
+    },
+    {
+      "id": "fix-handle-lambda",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/JavaPatchProcessor.java",
+      "target": {
+        "enclosingType": "JavaPatchProcessor",
+        "name": "handleLambda",
+        "signature": "(CompilationUnit, ChangeOperation, TargetSpec, Map<String, Object>)"
+      },
+      "payload": {
+        "body": "{\n    MemberContainer owner = resolveMemberContainer(cu, target);\n    BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);\n    List<com.github.javaparser.ast.expr.LambdaExpr> lambdas = body.findAll(com.github.javaparser.ast.expr.LambdaExpr.class);\n    if (target.lambdaContext != null && !target.lambdaContext.isBlank()) {\n        lambdas = lambdas.stream()\n                .filter(l -> l.toString().contains(target.lambdaContext)\n                        || l.findAncestor(com.github.javaparser.ast.stmt.Statement.class)\n                                .map(s -> s.toString().contains(target.lambdaContext))\n                                .orElse(false))\n                .toList();\n    }\n    if (lambdas.isEmpty()) {\n        throw new IllegalStateException(\"No matching lambda expression found\");\n    }\n    int idx = target.index != null ? target.index : 0;\n    if (idx < 0 || idx >= lambdas.size()) {\n        throw new IllegalStateException(\"Lambda index \" + idx + \" out of bounds (matches=\" + lambdas.size() + \")\");\n    }\n    com.github.javaparser.ast.expr.LambdaExpr lambda = lambdas.get(idx);\n    if (payload.containsKey(\"parameters\")) {\n        lambda.getParameters().clear();\n        for (ParameterSpec ps : ast.convertList(payload.get(\"parameters\"), ParameterSpec.class)) {\n            lambda.getParameters().add(ast.buildParameter(ps));\n        }\n    }\n    return \"MODIFIED lambda expression\";\n}"
+      }
+    },
+    {
+      "id": "update-string-literal-fqn-references",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
+      "target": {
+        "enclosingType": "ProjectReferenceUpdater",
+        "name": "updateCompilationUnit",
+        "signature": "(CompilationUnit, String, String, String, String, String, String)"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "        // Удалим ставший лишним импорт, если класс перенесли обратно в currentPkg\n        if (currentPkg.equals(newPkg)) {\n            changed |= cu.getImports().removeIf(i ->\n                    !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));\n        }\n\n        return changed;",
+            "replace": "        // Обновление строковых литералов с точным FQN (например, Class.forName(\"...\"))\n        if (!oldPkg.isBlank()) {\n            Pattern strFqnPattern = Pattern.compile(\"(?<![\\\\w$.])\" + Pattern.quote(oldFqn) + \"(?![\\\\w$])\");\n            for (com.github.javaparser.ast.expr.StringLiteralExpr str : cu.findAll(com.github.javaparser.ast.expr.StringLiteralExpr.class)) {\n                String val = str.getValue();\n                String updatedVal = strFqnPattern.matcher(val).replaceAll(Matcher.quoteReplacement(newFqn));\n                if (!updatedVal.equals(val)) {\n                    str.setValue(updatedVal);\n                    changed = true;\n                }\n            }\n        }\n\n        // Удалим ставший лишним импорт, если класс перенесли обратно в currentPkg\n        if (currentPkg.equals(newPkg)) {\n            changed |= cu.getImports().removeIf(i ->\n                    !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));\n        }\n\n        return changed;",
+            "mustMatchOnce": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "create-advanced-targets-integration-test",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/test/java/ru/borisov/console/AdvancedTargetsAndFixesIntegrationTest.java",
+      "payload": {
+        "overwrite": true,
+        "kind": "CLASS",
+        "packageName": "ru.borisov.console",
+        "imports": [
+          "com.github.javaparser.ParserConfiguration",
+          "org.junit.jupiter.api.Test",
+          "org.junit.jupiter.api.io.TempDir",
+          "ru.borisov.console.engine.PatchExecutor",
+          "ru.borisov.console.engine.PayloadValidator",
+          "ru.borisov.console.model.PatchModels.ActionType",
+          "ru.borisov.console.model.PatchModels.ChangeOperation",
+          "ru.borisov.console.model.PatchModels.TargetSpec",
+          "ru.borisov.console.model.PatchModels.TargetType",
+          "javax.tools.DiagnosticCollector",
+          "javax.tools.JavaCompiler",
+          "javax.tools.JavaFileObject",
+          "javax.tools.StandardJavaFileManager",
+          "javax.tools.ToolProvider",
+          "java.io.IOException",
+          "java.net.URL",
+          "java.net.URLClassLoader",
+          "java.nio.charset.StandardCharsets",
+          "java.nio.file.Files",
+          "java.nio.file.Path",
+          "java.util.List",
+          "java.util.Locale",
+          "java.util.Map",
+          "java.util.stream.Stream",
+          "static org.junit.jupiter.api.Assertions.*"
+        ],
+        "modifiers": [],
+        "name": "AdvancedTargetsAndFixesIntegrationTest",
+        "members": [
+          {
+            "memberType": "FIELD",
+            "annotations": ["@TempDir"],
+            "type": "Path",
+            "name": "tempRoot"
+          },
+          {
+            "memberType": "METHOD",
+            "annotations": ["@Test"],
+            "returnType": "void",
+            "name": "shouldSupportIndexedLocalVarCatchSwitchExprLambdaLocalInterfaceInitBlockAndAnon",
+            "thrownExceptions": ["Exception"],
+            "body": "{\n    Path projectDir = tempRoot.resolve(\"adv-targets\");\n    Path javaFile = projectDir.resolve(\"src/main/java/demo/FeatureBox.java\");\n    Files.createDirectories(javaFile.getParent());\n    Files.writeString(javaFile, \"\"\"\n            package demo;\n            import java.util.function.IntUnaryOperator;\n            public class FeatureBox {\n                private int initVal;\n                {\n                    int k = 1;\n                    this.initVal = k;\n                }\n                public Runnable makeRunner() {\n                    return new Runnable() {\n                        @Override\n                        public void run() {\n                            int x = 1;\n                        }\n                    };\n                }\n                public int demo(int a) {\n                    int res = 0;\n                    if (a > 0) {\n                        int val = 1;\n                        res += val;\n                    } else {\n                        int val = 2;\n                        res += val;\n                    }\n                    try {\n                        if (a == 99) throw new IllegalArgumentException();\n                    } catch (IllegalArgumentException e) {\n                        res += 1;\n                    }\n                    try {\n                        if (a == 100) throw new IllegalStateException();\n                    } catch (IllegalArgumentException e) {\n                        res += 2;\n                    }\n                    int exprVal = switch (a) {\n                        case 1 -> 100;\n                        default -> 0;\n                    };\n                    res += exprVal;\n                    IntUnaryOperator op1 = n -> n + 1;\n                    IntUnaryOperator op2 = n -> n + 2;\n                    res += op1.applyAsInt(1) + op2.applyAsInt(1);\n                    switch (a) {\n                        case 1:\n                            return res + 10;\n                        default:\n                            return res;\n                    }\n                }\n                public String localHost() {\n                    return \"host\";\n                }\n            }\n            \"\"\", StandardCharsets.UTF_8);\n    Path patch = tempRoot.resolve(\"patch.json\");\n    Files.writeString(patch, \"\"\"\n            {\n              \"schemaVersion\": \"1.0\",\n              \"changes\": [\n                {\n                  \"id\": \"mod-second-local-var\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_LOCAL_VARIABLE\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"demo\", \"variableName\": \"val\", \"index\": 1 },\n                  \"payload\": { \"type\": \"long\", \"initializer\": \"20L\", \"newName\": \"val2\" }\n                },\n                {\n                  \"id\": \"mod-second-catch\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_CATCH_CLAUSE\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"demo\", \"exceptionVariable\": \"e\", \"index\": 1 },\n                  \"payload\": { \"addExceptionTypes\": [\"IllegalStateException\", \"IllegalArgumentException\"] }\n                },\n                {\n                  \"id\": \"add-switch-expr-case\",\n                  \"action\": \"CREATE\",\n                  \"targetType\": \"JAVA_SWITCH_ENTRY\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"demo\", \"index\": 0 },\n                  \"payload\": { \"label\": \"2\", \"code\": \"{ yield 200; }\" }\n                },\n                {\n                  \"id\": \"add-switch-stmt-case\",\n                  \"action\": \"CREATE\",\n                  \"targetType\": \"JAVA_SWITCH_ENTRY\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"demo\", \"index\": 1 },\n                  \"payload\": { \"label\": \"2\", \"code\": \"return res + 20;\" }\n                },\n                {\n                  \"id\": \"mod-second-lambda\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_LAMBDA\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"demo\", \"lambdaContext\": \"op2\" },\n                  \"payload\": { \"parameters\": [{ \"type\": \"int\", \"name\": \"n\", \"finalModifier\": true }] }\n                },\n                {\n                  \"id\": \"add-local-interface\",\n                  \"action\": \"CREATE\",\n                  \"targetType\": \"JAVA_LOCAL_TYPE\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"localHost\" },\n                  \"placement\": { \"strategy\": \"START\" },\n                  \"payload\": { \"rawCode\": \"interface Tag { String tag(); }\" }\n                },\n                {\n                  \"id\": \"add-local-class\",\n                  \"action\": \"CREATE\",\n                  \"targetType\": \"JAVA_LOCAL_TYPE\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"localHost\" },\n                  \"placement\": { \"strategy\": \"AT_INDEX\", \"index\": 1 },\n                  \"payload\": { \"rawCode\": \"class TagImpl implements Tag { public String tag() { return \\\"local-ok\\\"; } }\" }\n                },\n                {\n                  \"id\": \"mod-init-block-var\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_LOCAL_VARIABLE\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"name\": \"<init-block>\", \"index\": 0, \"variableName\": \"k\" },\n                  \"payload\": { \"initializer\": \"42\" }\n                },\n                {\n                  \"id\": \"mod-anon-local-var\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_LOCAL_VARIABLE\",\n                  \"filePath\": \"src/main/java/demo/FeatureBox.java\",\n                  \"target\": { \"enclosingType\": \"FeatureBox\", \"anonymousClassIndex\": 0, \"name\": \"run\", \"variableName\": \"x\" },\n                  \"payload\": { \"initializer\": \"77\" }\n                }\n              ]\n            }\n            \"\"\", StandardCharsets.UTF_8);\n    PatchExecutor executor = new PatchExecutor(ParserConfiguration.LanguageLevel.JAVA_21);\n    executor.execute(projectDir, patch, false, false);\n    String updated = Files.readString(javaFile, StandardCharsets.UTF_8);\n    assertTrue(updated.contains(\"int val = 1;\"), \"First val must remain intact\");\n    assertTrue(updated.contains(\"long val2 = 20L;\"), \"Second val must be modified\");\n    assertTrue(updated.contains(\"catch (IllegalArgumentException | IllegalStateException e)\"));\n    assertTrue(updated.contains(\"(final int n) -> n + 2\"), \"Second lambda must be modified\");\n    assertTrue(updated.contains(\"int k = 42;\"), \"Instance initializer local var must be modified\");\n    assertTrue(updated.contains(\"int x = 77;\"), \"Anonymous class local var must be modified\");\n    // Меняем return у else на val2 и компилируем весь проект\n    String runnableSrc = updated.replace(\"res += val;\\n        }\", \"res += (int) val2;\\n        }\")\n            .replace(\"return \\\"host\\\";\", \"return new TagImpl().tag();\");\n    Files.writeString(javaFile, runnableSrc, StandardCharsets.UTF_8);\n    Path out = tempRoot.resolve(\"classes\");\n    compileProject(projectDir, out);\n    try (URLClassLoader cl = new URLClassLoader(new URL[]{out.toUri().toURL()})) {\n        Class<?> cls = Class.forName(\"demo.FeatureBox\", true, cl);\n        Object box = cls.getConstructor().newInstance();\n        // a=2 -> exprVal=200 + op1(1)=2 + op2(1)=3 + switchStmt(+20) = 225\n        assertEquals(225, cls.getMethod(\"demo\", int.class).invoke(box, 2));\n        assertEquals(\"local-ok\", cls.getMethod(\"localHost\").invoke(box));\n    }\n}"
+          },
+          {
+            "memberType": "METHOD",
+            "annotations": ["@Test"],
+            "returnType": "void",
+            "name": "shouldAllowPrependBeforeSuperInJava25",
+            "thrownExceptions": ["Exception"],
+            "body": "{\n    Path projectDir = tempRoot.resolve(\"java25-ctor\");\n    Path javaFile = projectDir.resolve(\"src/main/java/demo/Child.java\");\n    Files.createDirectories(javaFile.getParent());\n    Files.writeString(javaFile, \"\"\"\n            package demo;\n            public class Child extends Base {\n                public Child(int x) {\n                    super(x);\n                }\n            }\n            class Base { Base(int x) {} }\n            \"\"\", StandardCharsets.UTF_8);\n    Path patch = tempRoot.resolve(\"before-super.json\");\n    Files.writeString(patch, \"\"\"\n            {\n              \"schemaVersion\": \"1.0\",\n              \"changes\": [\n                {\n                  \"id\": \"prepend-before-super\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_STATEMENT\",\n                  \"filePath\": \"src/main/java/demo/Child.java\",\n                  \"target\": { \"enclosingType\": \"Child\", \"name\": \"<init>\", \"signature\": \"(int)\" },\n                  \"payload\": {\n                    \"operation\": \"PREPEND\",\n                    \"code\": \"if (x < 0) throw new IllegalArgumentException();\",\n                    \"allowBeforeSuper\": true\n                  }\n                }\n              ]\n            }\n            \"\"\", StandardCharsets.UTF_8);\n    PatchExecutor executor = new PatchExecutor(ParserConfiguration.LanguageLevel.JAVA_25);\n    executor.execute(projectDir, patch, false, false);\n    String code = Files.readString(javaFile, StandardCharsets.UTF_8);\n    assertTrue(code.indexOf(\"if (x < 0)\") < code.indexOf(\"super(x);\"), \"Statement must be placed before super(x):\n\" + code);\n}"
+          },
+          {
+            "memberType": "METHOD",
+            "annotations": ["@Test"],
+            "returnType": "void",
+            "name": "shouldValidateRequiredFieldsForNewJavaTargetsAndUpdateStringLiteralsSafely",
+            "thrownExceptions": ["Exception"],
+            "body": "{\n    PayloadValidator validator = new PayloadValidator();\n    ChangeOperation badLocalType = new ChangeOperation();\n    badLocalType.action = ActionType.CREATE;\n    badLocalType.targetType = TargetType.JAVA_LOCAL_TYPE;\n    badLocalType.filePath = \"A.java\";\n    badLocalType.payload = Map.of();\n    assertThrows(IllegalArgumentException.class, () -> validator.validate(badLocalType, \"lt\"));\n    ChangeOperation badLocalVar = new ChangeOperation();\n    badLocalVar.action = ActionType.MODIFY;\n    badLocalVar.targetType = TargetType.JAVA_LOCAL_VARIABLE;\n    badLocalVar.filePath = \"A.java\";\n    badLocalVar.payload = Map.of(\"type\", \"long\");\n    assertThrows(IllegalArgumentException.class, () -> validator.validate(badLocalVar, \"lv\"));\n    ChangeOperation badCatch = new ChangeOperation();\n    badCatch.action = ActionType.MODIFY;\n    badCatch.targetType = TargetType.JAVA_CATCH_CLAUSE;\n    badCatch.filePath = \"A.java\";\n    badCatch.payload = Map.of(\"addExceptionTypes\", List.of(\"IOException\"));\n    assertThrows(IllegalArgumentException.class, () -> validator.validate(badCatch, \"cc\"));\n    ChangeOperation badSwitchDel = new ChangeOperation();\n    badSwitchDel.action = ActionType.DELETE;\n    badSwitchDel.targetType = TargetType.JAVA_SWITCH_ENTRY;\n    badSwitchDel.filePath = \"A.java\";\n    badSwitchDel.payload = Map.of();\n    assertThrows(IllegalArgumentException.class, () -> validator.validate(badSwitchDel, \"sw\"));\n    // Проверка обновления строковых литералов FQN без повреждения префиксов\n    Path proj = tempRoot.resolve(\"fqn-strings\");\n    Path oldCls = proj.resolve(\"src/main/java/com/old/OldClass.java\");\n    Path consumer = proj.resolve(\"src/main/java/com/app/Consumer.java\");\n    Files.createDirectories(oldCls.getParent());\n    Files.createDirectories(consumer.getParent());\n    Files.writeString(oldCls, \"package com.old;\\npublic class OldClass {}\\n\", StandardCharsets.UTF_8);\n    Files.writeString(consumer, \"\"\"\n            package com.app;\n            public class Consumer {\n                public String a() { return \"com.old.OldClass\"; }\n                public String b() { return \"com.old.OldClassHelper\"; }\n                public Class<?> c() throws Exception { return Class.forName(\"com.old.OldClass\"); }\n            }\n            \"\"\", StandardCharsets.UTF_8);\n    Path renamePatch = tempRoot.resolve(\"rename.json\");\n    Files.writeString(renamePatch, \"\"\"\n            {\n              \"schemaVersion\": \"1.0\",\n              \"changes\": [\n                {\n                  \"id\": \"move-old-class\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_TYPE\",\n                  \"filePath\": \"src/main/java/com/old/OldClass.java\",\n                  \"target\": { \"enclosingType\": \"OldClass\" },\n                  \"payload\": { \"newName\": \"NewClass\", \"moveToPackage\": \"com.moved\" }\n                }\n              ]\n            }\n            \"\"\", StandardCharsets.UTF_8);\n    new PatchExecutor(ParserConfiguration.LanguageLevel.JAVA_21).execute(proj, renamePatch, false, false);\n    String updatedConsumer = Files.readString(consumer, StandardCharsets.UTF_8);\n    assertTrue(updatedConsumer.contains(\"\\\"com.moved.NewClass\\\"\"));\n    assertTrue(updatedConsumer.contains(\"Class.forName(\\\"com.moved.NewClass\\\")\"));\n    assertTrue(updatedConsumer.contains(\"\\\"com.old.OldClassHelper\\\"\"), \"Prefixed class name must not be corrupted\");\n}"
+          },
+          {
+            "memberType": "METHOD",
+            "modifiers": ["private"],
+            "returnType": "void",
+            "name": "compileProject",
+            "parameters": [
+              { "type": "Path", "name": "projectRoot" },
+              { "type": "Path", "name": "classesOutDir" }
+            ],
+            "thrownExceptions": ["IOException"],
+            "body": "{\n    Files.createDirectories(classesOutDir);\n    JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();\n    assertNotNull(compiler);\n    List<Path> javaFiles;\n    try (Stream<Path> walk = Files.walk(projectRoot)) {\n        javaFiles = walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(\".java\")).toList();\n    }\n    DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();\n    try (StandardJavaFileManager fm = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {\n        Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromPaths(javaFiles);\n        boolean ok = Boolean.TRUE.equals(compiler.getTask(null, fm, diagnostics, List.of(\"-d\", classesOutDir.toString(), \"--release\", \"21\"), null, units).call());\n        assertTrue(ok, () -> diagnostics.getDiagnostics().toString());\n    }\n}"
           }
         ]
       }

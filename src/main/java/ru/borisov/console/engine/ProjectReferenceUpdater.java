@@ -21,7 +21,6 @@ import com.github.javaparser.printer.DefaultPrettyPrinter;
 import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
 import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
 import com.github.javaparser.printer.configuration.Indentation;
-
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,49 +32,37 @@ import java.util.stream.Stream;
 public class ProjectReferenceUpdater {
 
     private final AstHelper ast;
+
     private final DefaultPrettyPrinter printer;
 
     public ProjectReferenceUpdater(AstHelper ast) {
         this.ast = ast;
         DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
-        cfg.addOption(new DefaultConfigurationOption(
-                DefaultPrinterConfiguration.ConfigOption.INDENTATION,
-                new Indentation(Indentation.IndentType.SPACES, 4)));
+        cfg.addOption(new DefaultConfigurationOption(DefaultPrinterConfiguration.ConfigOption.INDENTATION, new Indentation(Indentation.IndentType.SPACES, 4)));
         this.printer = new DefaultPrettyPrinter(cfg);
     }
 
-    public List<Path> updateReferences(
-            Path projectRoot,
-            ProjectWorkspace workspace,
-            String oldFqn,
-            String newFqn) throws IOException {
+    public List<Path> updateReferences(Path projectRoot, ProjectWorkspace workspace, String oldFqn, String newFqn) throws IOException {
         Objects.requireNonNull(oldFqn, "oldFqn must not be null");
         Objects.requireNonNull(newFqn, "newFqn must not be null");
         if (oldFqn.equals(newFqn)) {
             return List.of();
         }
-
         String oldPkg = packageOf(oldFqn);
         String oldSimple = simpleNameOf(oldFqn);
         String newPkg = packageOf(newFqn);
         String newSimple = simpleNameOf(newFqn);
-
         Set<Path> javaFiles = new TreeSet<>();
         if (Files.isDirectory(projectRoot)) {
             try (Stream<Path> walk = Files.walk(projectRoot)) {
-                walk.filter(Files::isRegularFile)
-                        .filter(p -> p.toString().endsWith(".java"))
-                        .map(p -> p.toAbsolutePath().normalize())
-                        .forEach(javaFiles::add);
+                walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".java")).map(p -> p.toAbsolutePath().normalize()).forEach(javaFiles::add);
             }
         }
         for (ProjectWorkspace.FileChange change : workspace.collectChanges()) {
-            if (change.kind() != ProjectWorkspace.ChangeKind.DELETE
-                    && change.path().toString().endsWith(".java")) {
+            if (change.kind() != ProjectWorkspace.ChangeKind.DELETE && change.path().toString().endsWith(".java")) {
                 javaFiles.add(change.path().toAbsolutePath().normalize());
             }
         }
-
         List<Path> updatedFiles = new ArrayList<>();
         for (Path file : javaFiles) {
             if (!workspace.exists(file)) {
@@ -88,7 +75,6 @@ public class ProjectReferenceUpdater {
             } catch (RuntimeException ignored) {
                 continue;
             }
-
             if (updateCompilationUnit(cu, oldFqn, newFqn, oldPkg, oldSimple, newPkg, newSimple)) {
                 workspace.writeString(file, printer.print(cu));
                 updatedFiles.add(file);
@@ -97,19 +83,11 @@ public class ProjectReferenceUpdater {
         return updatedFiles;
     }
 
-    private boolean updateCompilationUnit(
-            CompilationUnit cu,
-            String oldFqn,
-            String newFqn,
-            String oldPkg,
-            String oldSimple,
-            String newPkg,
-            String newSimple) {
+    private boolean updateCompilationUnit(CompilationUnit cu, String oldFqn, String newFqn, String oldPkg, String oldSimple, String newPkg, String newSimple) {
         boolean changed = false;
         boolean importedOldType = false;
         String currentPkg = cu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
         boolean sameOldPackage = currentPkg.equals(oldPkg);
-
         for (ImportDeclaration imp : cu.getImports()) {
             if (imp.isModule()) {
                 continue;
@@ -125,16 +103,11 @@ public class ProjectReferenceUpdater {
                 changed = true;
             }
         }
-
         if (cu.getModule().isPresent()) {
             changed |= updateModuleDirectives(cu.getModule().get(), oldFqn, newFqn);
         }
-
-        boolean declaresSameSimpleName = cu.findAll(TypeDeclaration.class).stream()
-                .anyMatch(t -> t.getNameAsString().equals(oldSimple));
-        boolean updateSimpleRefs = (importedOldType || (sameOldPackage && !declaresSameSimpleName))
-                && !oldSimple.equals(newSimple);
-
+        boolean declaresSameSimpleName = cu.findAll(TypeDeclaration.class).stream().anyMatch(t -> t.getNameAsString().equals(oldSimple));
+        boolean updateSimpleRefs = (importedOldType || (sameOldPackage && !declaresSameSimpleName)) && !oldSimple.equals(newSimple);
         if (updateSimpleRefs) {
             for (ClassOrInterfaceType t : cu.findAll(ClassOrInterfaceType.class)) {
                 if (t.getScope().isEmpty() && t.getNameAsString().equals(oldSimple)) {
@@ -155,7 +128,6 @@ public class ProjectReferenceUpdater {
                 }
             }
         }
-
         // Обновление явных FQN-ссылок вида oldPkg.OldName
         if (!oldPkg.isBlank()) {
             for (ClassOrInterfaceType t : cu.findAll(ClassOrInterfaceType.class)) {
@@ -172,9 +144,7 @@ public class ProjectReferenceUpdater {
                     changed = true;
                 }
             }
-            List<FieldAccessExpr> fqnFieldAccesses = cu.findAll(FieldAccessExpr.class).stream()
-                    .filter(fa -> fa.toString().equals(oldFqn))
-                    .toList();
+            List<FieldAccessExpr> fqnFieldAccesses = cu.findAll(FieldAccessExpr.class).stream().filter(fa -> fa.toString().equals(oldFqn)).toList();
             for (FieldAccessExpr fa : fqnFieldAccesses) {
                 if (fa.getParentNode().isPresent()) {
                     fa.replace(ast.parseExpression(newFqn));
@@ -182,34 +152,31 @@ public class ProjectReferenceUpdater {
                 }
             }
         }
-
         // Обновление ссылок в Javadoc и Markdown Javadoc
-        changed |= updateDocComments(cu, oldFqn, newFqn, oldSimple, newSimple,
-                importedOldType || (sameOldPackage && !declaresSameSimpleName));
-
+        changed |= updateDocComments(cu, oldFqn, newFqn, oldSimple, newSimple, importedOldType || (sameOldPackage && !declaresSameSimpleName));
         // Если класс переехал из oldPkg в другой пакет newPkg и файл в oldPkg ссылался на него без импорта
         if (sameOldPackage && !declaresSameSimpleName && !oldPkg.equals(newPkg) && !newPkg.isBlank()) {
             String targetSimple = oldSimple.equals(newSimple) ? oldSimple : newSimple;
-            boolean usesSimple = cu.findAll(ClassOrInterfaceType.class).stream()
-                    .anyMatch(t -> t.getScope().isEmpty() && t.getNameAsString().equals(targetSimple))
-                    || cu.findAll(NameExpr.class).stream().anyMatch(n -> n.getNameAsString().equals(targetSimple))
-                    || cu.findAll(AnnotationExpr.class).stream().anyMatch(a -> a.getNameAsString().equals(targetSimple));
+            boolean usesSimple = cu.findAll(ClassOrInterfaceType.class).stream().anyMatch(t -> t.getScope().isEmpty() && t.getNameAsString().equals(targetSimple)) || cu.findAll(NameExpr.class).stream().anyMatch(n -> n.getNameAsString().equals(targetSimple)) || cu.findAll(AnnotationExpr.class).stream().anyMatch(a -> a.getNameAsString().equals(targetSimple));
             if (usesSimple) {
-                boolean alreadyImported = cu.getImports().stream()
-                        .anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));
+                boolean alreadyImported = cu.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));
                 if (!alreadyImported) {
                     cu.addImport(newFqn);
                     changed = true;
                 }
             }
         }
-
+        // Обновление строковых литералов, содержащих старый FQN (например, Class.forName("..."))
+        for (com.github.javaparser.ast.expr.StringLiteralExpr str : cu.findAll(com.github.javaparser.ast.expr.StringLiteralExpr.class)) {
+            if (str.getValue().contains(oldFqn)) {
+                str.setValue(str.getValue().replace(oldFqn, newFqn));
+                changed = true;
+            }
+        }
         // Удалим ставший лишним импорт, если класс перенесли обратно в currentPkg
         if (currentPkg.equals(newPkg)) {
-            changed |= cu.getImports().removeIf(i ->
-                    !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));
+            changed |= cu.getImports().removeIf(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));
         }
-
         return changed;
     }
 
@@ -236,35 +203,19 @@ public class ProjectReferenceUpdater {
         return changed;
     }
 
-    private boolean updateDocComments(
-            CompilationUnit cu,
-            String oldFqn,
-            String newFqn,
-            String oldSimple,
-            String newSimple,
-            boolean canMatchSimpleName) {
+    private boolean updateDocComments(CompilationUnit cu, String oldFqn, String newFqn, String oldSimple, String newSimple, boolean canMatchSimpleName) {
         boolean changed = false;
         Set<Comment> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         List<Comment> comments = new ArrayList<>();
         cu.getComment().ifPresent(comments::add);
         comments.addAll(cu.getAllContainedComments());
-
-        Pattern fqnPattern = oldFqn.contains(".")
-                ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldFqn) + "(?![\\w$])")
-                : null;
-        Pattern tagSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple))
-                ? Pattern.compile("((?:@throws|@exception|@see)\\s+|\\{@(?:link|linkplain|value)\\s+#?)"
-                + Pattern.quote(oldSimple) + "(?![\\w$])")
-                : null;
-        Pattern mdSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple))
-                ? Pattern.compile("(\\[(?:[^\\]]*\\]\\[)?\\s*)" + Pattern.quote(oldSimple) + "(?=(?:\\.[A-Z][\\w$]*)*(?:#[^\\]\\s]*)?\\s*])")
-                : null;
-
+        Pattern fqnPattern = oldFqn.contains(".") ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldFqn) + "(?![\\w$])") : null;
+        Pattern tagSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple)) ? Pattern.compile("((?:@throws|@exception|@see)\\s+|\\{@(?:link|linkplain|value)\\s+#?)" + Pattern.quote(oldSimple) + "(?![\\w$])") : null;
+        Pattern mdSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple)) ? Pattern.compile("(\\[(?:[^\\]]*\\]\\[)?\\s*)" + Pattern.quote(oldSimple) + "(?=(?:\\.[A-Z][\\w$]*)*(?:#[^\\]\\s]*)?\\s*])") : null;
         for (Comment comment : comments) {
-            if (!visited.add(comment)) continue;
-            if (!(comment instanceof JavadocComment
-                    || comment instanceof TraditionalJavadocComment
-                    || comment instanceof MarkdownComment)) {
+            if (!visited.add(comment))
+                continue;
+            if (!(comment instanceof JavadocComment || comment instanceof TraditionalJavadocComment || comment instanceof MarkdownComment)) {
                 continue;
             }
             String content = comment.getContent();
@@ -273,12 +224,10 @@ public class ProjectReferenceUpdater {
                 updated = fqnPattern.matcher(updated).replaceAll(Matcher.quoteReplacement(newFqn));
             }
             if (tagSimplePattern != null) {
-                updated = tagSimplePattern.matcher(updated)
-                        .replaceAll("$1" + Matcher.quoteReplacement(newSimple));
+                updated = tagSimplePattern.matcher(updated).replaceAll("$1" + Matcher.quoteReplacement(newSimple));
             }
             if (comment instanceof MarkdownComment && mdSimplePattern != null) {
-                updated = mdSimplePattern.matcher(updated)
-                        .replaceAll("$1" + Matcher.quoteReplacement(newSimple));
+                updated = mdSimplePattern.matcher(updated).replaceAll("$1" + Matcher.quoteReplacement(newSimple));
             }
             if (!updated.equals(content)) {
                 comment.setContent(updated);
