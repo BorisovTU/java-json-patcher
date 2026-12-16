@@ -4,6 +4,7 @@ import ru.borisov.console.model.PatchModels.ActionType;
 import ru.borisov.console.model.PatchModels.ChangeOperation;
 import ru.borisov.console.model.PatchModels.TargetSpec;
 import ru.borisov.console.model.PatchModels.TargetType;
+
 import java.util.*;
 
 public class PayloadValidator {
@@ -11,7 +12,8 @@ public class PayloadValidator {
     private record RuleKey(TargetType targetType, ActionType action) {
     }
 
-    private static final Set<String> JAVA_UNIT_KEYS = Set.of("preserveFormatting", "removeUnusedImports", "moveToPackage", "updateReferences");
+    private static final Set<String> JAVA_UNIT_KEYS = Set.of(
+            "preserveFormatting", "removeUnusedImports", "moveToPackage", "updateReferences");
 
     private static final Map<RuleKey, Set<String>> ALLOWED_KEYS = buildAllowedKeys();
 
@@ -19,12 +21,15 @@ public class PayloadValidator {
         RuleKey key = new RuleKey(op.targetType, op.action);
         Set<String> allowed = ALLOWED_KEYS.get(key);
         if (allowed == null) {
-            throw new IllegalArgumentException("[" + stepLabel + "] Unsupported action " + op.action + " for targetType " + op.targetType);
+            throw new IllegalArgumentException(
+                    "[" + stepLabel + "] Unsupported action " + op.action + " for targetType " + op.targetType);
         }
         Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
         for (String payloadKey : payload.keySet()) {
             if (!allowed.contains(payloadKey)) {
-                throw new IllegalArgumentException("[" + stepLabel + "] Unknown payload key '" + payloadKey + "' for " + op.targetType + " " + op.action + ". Allowed keys: " + new TreeSet<>(allowed));
+                throw new IllegalArgumentException(
+                        "[" + stepLabel + "] Unknown payload key '" + payloadKey + "' for "
+                                + op.targetType + " " + op.action + ". Allowed keys: " + new TreeSet<>(allowed));
             }
         }
         validateRequiredFields(op, payload, stepLabel);
@@ -32,191 +37,178 @@ public class PayloadValidator {
 
     private void validateRequiredFields(ChangeOperation op, Map<String, Object> payload, String stepLabel) {
         TargetSpec target = op.target;
-        switch(op.targetType) {
-            case SQL_FILE ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireAnyKey(payload, stepLabel, "content");
+        switch (op.targetType) {
+            case SQL_FILE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireAnyKey(payload, stepLabel, "content");
                 }
-            case YAML_FILE ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireAnyKey(payload, stepLabel, "content", "data");
+            }
+            case YAML_FILE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireAnyKey(payload, stepLabel, "content", "data");
                 }
-            case PROPERTIES_FILE ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireAnyKey(payload, stepLabel, "content", "properties");
+            }
+            case PROPERTIES_FILE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireAnyKey(payload, stepLabel, "content", "properties");
                 }
-            case CSV_FILE ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireAnyKey(payload, stepLabel, "content", "headers", "rows");
+            }
+            case CSV_FILE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireAnyKey(payload, stepLabel, "content", "headers", "rows");
                 }
-            case TOML_FILE ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireAnyKey(payload, stepLabel, "content", "sections");
+            }
+            case TOML_FILE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireAnyKey(payload, stepLabel, "content", "sections");
                 }
-            case XML_FILE ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireAnyKey(payload, stepLabel, "content");
+            }
+            case XML_FILE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireAnyKey(payload, stepLabel, "content");
                 }
-            case TEXT_FILE ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireAnyKey(payload, stepLabel, "content", "lines");
+            }
+            case TEXT_FILE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireAnyKey(payload, stepLabel, "content", "lines");
                 }
-            case FILE_MOVE, FILE_COPY ->
-                requireKey(payload, stepLabel, "destination");
-            case JAVA_PACKAGE ->
-                {
-                    if (op.action == ActionType.MODIFY) {
-                        requireAnyKey(payload, stepLabel, "newPackage", "newName");
+            }
+            case FILE_MOVE, FILE_COPY -> requireKey(payload, stepLabel, "destination");
+            case JAVA_PACKAGE -> {
+                if (op.action == ActionType.MODIFY) {
+                    requireAnyKey(payload, stepLabel, "newPackage", "newName");
+                }
+            }
+            case MAVEN_PROJECT -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "artifactId");
+                    if (!payload.containsKey("parent")) {
+                        requireKey(payload, stepLabel, "groupId");
                     }
                 }
-            case MAVEN_PROJECT ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "artifactId");
-                        if (!payload.containsKey("parent")) {
-                            requireKey(payload, stepLabel, "groupId");
-                        }
-                    }
+            }
+            case JAVA_MODULE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "name");
                 }
-            case JAVA_MODULE ->
-                {
-                    if (op.action == ActionType.CREATE)
+            }
+            case JAVA_PACKAGE_INFO -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "packageName");
+                }
+            }
+            case JAVA_TYPE -> {
+                if (op.action == ActionType.CREATE && !payload.containsKey("rawCode")) {
+                    requireKey(payload, stepLabel, "name");
+                }
+            }
+            case JAVA_IMPORT -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "importName");
+                } else if (op.action == ActionType.DELETE && !isTruthy(payload.get("removeUnused"))) {
+                    requireKey(payload, stepLabel, "importName");
+                }
+            }
+            case JAVA_FIELD -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "type");
+                    requireKey(payload, stepLabel, "name");
+                } else {
+                    requireTargetName(target, stepLabel, op.targetType);
+                }
+            }
+            case JAVA_RECORD_COMPONENT -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "type");
+                    requireKey(payload, stepLabel, "name");
+                } else if (target == null || ((target.name == null || target.name.isBlank()) && target.index == null)) {
+                    throw new IllegalArgumentException(
+                            "[" + stepLabel + "] JAVA_RECORD_COMPONENT " + op.action
+                                    + " requires target.name or target.index");
+                }
+            }
+            case JAVA_ENUM_CONSTANT -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "name");
+                } else {
+                    requireTargetName(target, stepLabel, op.targetType);
+                }
+            }
+            case JAVA_ANNOTATION_MEMBER -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "type");
+                    requireKey(payload, stepLabel, "name");
+                } else {
+                    requireTargetName(target, stepLabel, op.targetType);
+                }
+            }
+            case JAVA_METHOD -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "name");
+                } else {
+                    requireTargetName(target, stepLabel, op.targetType);
+                }
+            }
+            case JAVA_PARAMETER -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "type");
+                    if (!isTruthy(payload.get("receiver"))) {
                         requireKey(payload, stepLabel, "name");
-                }
-            case JAVA_PACKAGE_INFO ->
-                {
-                    if (op.action == ActionType.CREATE)
-                        requireKey(payload, stepLabel, "packageName");
-                }
-            case JAVA_TYPE ->
-                {
-                    if (op.action == ActionType.CREATE && !payload.containsKey("rawCode")) {
-                        requireKey(payload, stepLabel, "name");
                     }
                 }
-            case JAVA_IMPORT ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "importName");
-                    } else if (op.action == ActionType.DELETE && !isTruthy(payload.get("removeUnused"))) {
-                        requireKey(payload, stepLabel, "importName");
+            }
+            case JAVA_COMMENT -> {
+                if (op.action == ActionType.CREATE || op.action == ActionType.MODIFY) {
+                    requireKey(payload, stepLabel, "text");
+                }
+            }
+            case JAVA_STATEMENT -> requireKey(payload, stepLabel, "operation");
+            case JAVA_LOCAL_VARIABLE -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "type");
+                    requireKey(payload, stepLabel, "name");
+                } else {
+                    boolean hasTargetVar = target != null && target.variableName != null && !target.variableName.isBlank();
+                    Object payloadVar = payload.get("targetName");
+                    boolean hasPayloadVar = payloadVar != null && !String.valueOf(payloadVar).isBlank();
+                    if (!hasTargetVar && !hasPayloadVar) {
+                        throw new IllegalArgumentException(
+                                "[" + stepLabel + "] JAVA_LOCAL_VARIABLE requires target.variableName or payload.targetName");
                     }
                 }
-            case JAVA_FIELD ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "type");
-                        requireKey(payload, stepLabel, "name");
-                    } else {
-                        requireTargetName(target, stepLabel, op.targetType);
+            }
+            case JAVA_CATCH_CLAUSE -> {
+                if (op.action != ActionType.CREATE) {
+                    boolean hasTargetEx = target != null && target.exceptionVariable != null && !target.exceptionVariable.isBlank();
+                    Object payloadEx = payload.get("exceptionVariable");
+                    boolean hasPayloadEx = payloadEx != null && !String.valueOf(payloadEx).isBlank();
+                    if (!hasTargetEx && !hasPayloadEx) {
+                        throw new IllegalArgumentException(
+                                "[" + stepLabel + "] JAVA_CATCH_CLAUSE requires target.exceptionVariable or payload.exceptionVariable");
                     }
                 }
-            case JAVA_RECORD_COMPONENT ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "type");
-                        requireKey(payload, stepLabel, "name");
-                    } else if (target == null || ((target.name == null || target.name.isBlank()) && target.index == null)) {
-                        throw new IllegalArgumentException("[" + stepLabel + "] JAVA_RECORD_COMPONENT " + op.action + " requires target.name or target.index");
+            }
+            case JAVA_SWITCH_ENTRY -> {
+                if (op.action == ActionType.DELETE || op.action == ActionType.MODIFY) {
+                    boolean hasTargetLbl = target != null && target.switchLabel != null && !target.switchLabel.isBlank();
+                    Object payloadLbl = payload.get("label");
+                    boolean hasPayloadLbl = payloadLbl != null && !String.valueOf(payloadLbl).isBlank();
+                    boolean hasStmtIdx = target != null && target.statementIndex != null;
+                    if (!hasTargetLbl && !hasPayloadLbl && !hasStmtIdx) {
+                        throw new IllegalArgumentException(
+                                "[" + stepLabel + "] JAVA_SWITCH_ENTRY " + op.action
+                                        + " requires target.switchLabel, payload.label, or target.statementIndex");
                     }
                 }
-            case JAVA_ENUM_CONSTANT ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "name");
-                    } else {
-                        requireTargetName(target, stepLabel, op.targetType);
-                    }
+            }
+            case JAVA_LAMBDA -> {
+                if (op.action == ActionType.CREATE) {
+                    requireKey(payload, stepLabel, "body");
                 }
-            case JAVA_ANNOTATION_MEMBER ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "type");
-                        requireKey(payload, stepLabel, "name");
-                    } else {
-                        requireTargetName(target, stepLabel, op.targetType);
-                    }
-                }
-            case JAVA_METHOD ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "name");
-                    } else {
-                        requireTargetName(target, stepLabel, op.targetType);
-                    }
-                }
-            case JAVA_PARAMETER ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "type");
-                        if (!isTruthy(payload.get("receiver"))) {
-                            requireKey(payload, stepLabel, "name");
-                        }
-                    }
-                }
-            case JAVA_COMMENT ->
-                {
-                    if (op.action == ActionType.CREATE || op.action == ActionType.MODIFY) {
-                        requireKey(payload, stepLabel, "text");
-                    }
-                }
-            case JAVA_STATEMENT ->
-                requireKey(payload, stepLabel, "operation");
-            case JAVA_LOCAL_VARIABLE ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "type");
-                        requireKey(payload, stepLabel, "name");
-                    } else {
-                        boolean hasTargetVar = target != null && target.variableName != null && !target.variableName.isBlank();
-                        Object payloadVar = payload.get("targetName");
-                        boolean hasPayloadVar = payloadVar != null && !String.valueOf(payloadVar).isBlank();
-                        if (!hasTargetVar && !hasPayloadVar) {
-                            throw new IllegalArgumentException("[" + stepLabel + "] JAVA_LOCAL_VARIABLE requires target.variableName or payload.targetName");
-                        }
-                    }
-                }
-            case JAVA_CATCH_CLAUSE ->
-                {
-                    if (op.action != ActionType.CREATE) {
-                        boolean hasTargetEx = target != null && target.exceptionVariable != null && !target.exceptionVariable.isBlank();
-                        Object payloadEx = payload.get("exceptionVariable");
-                        boolean hasPayloadEx = payloadEx != null && !String.valueOf(payloadEx).isBlank();
-                        if (!hasTargetEx && !hasPayloadEx) {
-                            throw new IllegalArgumentException("[" + stepLabel + "] JAVA_CATCH_CLAUSE requires target.exceptionVariable or payload.exceptionVariable");
-                        }
-                    }
-                }
-            case JAVA_SWITCH_ENTRY ->
-                {
-                    if (op.action == ActionType.DELETE || op.action == ActionType.MODIFY) {
-                        boolean hasTargetLbl = target != null && target.switchLabel != null && !target.switchLabel.isBlank();
-                        Object payloadLbl = payload.get("label");
-                        boolean hasPayloadLbl = payloadLbl != null && !String.valueOf(payloadLbl).isBlank();
-                        boolean hasStmtIdx = target != null && target.statementIndex != null;
-                        if (!hasTargetLbl && !hasPayloadLbl && !hasStmtIdx) {
-                            throw new IllegalArgumentException("[" + stepLabel + "] JAVA_SWITCH_ENTRY " + op.action + " requires target.switchLabel, payload.label, or target.statementIndex");
-                        }
-                    }
-                }
-            case JAVA_LAMBDA ->
-                {
-                    if (op.action == ActionType.CREATE) {
-                        requireKey(payload, stepLabel, "body");
-                    }
-                }
-            case JAVA_LOCAL_TYPE ->
-                requireKey(payload, stepLabel, "rawCode");
-            default ->
-                {
-                }
+            }
+            case JAVA_LOCAL_TYPE -> requireKey(payload, stepLabel, "rawCode");
+            default -> {
+            }
         }
     }
 
@@ -233,7 +225,8 @@ public class PayloadValidator {
                 return;
             }
         }
-        throw new IllegalArgumentException("[" + stepLabel + "] Payload requires one of keys: " + Arrays.toString(keys));
+        throw new IllegalArgumentException(
+                "[" + stepLabel + "] Payload requires one of keys: " + Arrays.toString(keys));
     }
 
     private void requireTargetName(TargetSpec target, String stepLabel, TargetType type) {
@@ -277,13 +270,13 @@ public class PayloadValidator {
         put(m, TargetType.TEXT_FILE, ActionType.MODIFY, "content", "replacements", "removeLinesMatching", "removeLinesRegex", "insertBefore", "insertAfter", "prepend", "append", "appendLines");
         put(m, TargetType.TEXT_FILE, ActionType.DELETE);
         // FILE_MOVE & FILE_COPY
-        put(m, TargetType.FILE_MOVE, ActionType.CREATE, "destination", "overwrite", "updatePackage", "updateReferences");
-        put(m, TargetType.FILE_MOVE, ActionType.MODIFY, "destination", "overwrite", "updatePackage", "updateReferences");
-        put(m, TargetType.FILE_COPY, ActionType.CREATE, "destination", "overwrite", "updatePackage");
-        put(m, TargetType.FILE_COPY, ActionType.MODIFY, "destination", "overwrite", "updatePackage");
+        put(m, TargetType.FILE_MOVE, ActionType.CREATE, "destination", "overwrite", "updatePackage", "updateReferences", "preserveFormatting");
+        put(m, TargetType.FILE_MOVE, ActionType.MODIFY, "destination", "overwrite", "updatePackage", "updateReferences", "preserveFormatting");
+        put(m, TargetType.FILE_COPY, ActionType.CREATE, "destination", "overwrite", "updatePackage", "preserveFormatting");
+        put(m, TargetType.FILE_COPY, ActionType.MODIFY, "destination", "overwrite", "updatePackage", "preserveFormatting");
         // JAVA_PACKAGE
         put(m, TargetType.JAVA_PACKAGE, ActionType.CREATE, "packageName", "createPackageInfo", "javadoc", "markdownJavadoc", "annotations");
-        put(m, TargetType.JAVA_PACKAGE, ActionType.MODIFY, "oldPackage", "newPackage", "newName", "recursive", "includeTests", "updateReferences", "updateConfigs");
+        put(m, TargetType.JAVA_PACKAGE, ActionType.MODIFY, "oldPackage", "newPackage", "newName", "recursive", "includeTests", "updateReferences", "updateConfigs", "preserveFormatting");
         put(m, TargetType.JAVA_PACKAGE, ActionType.DELETE, "packageName", "recursive", "includeTests");
         // MAVEN_PROJECT
         put(m, TargetType.MAVEN_PROJECT, ActionType.CREATE, "overwrite", "artifactId", "parent", "groupId", "version", "packaging", "name", "description", "modules", "javaVersion", "properties", "repositories", "dependencyManagement", "dependencies", "plugins", "createDirectories");

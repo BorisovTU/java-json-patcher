@@ -2,11 +2,7 @@ package ru.borisov.console.engine;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.PackageDeclaration;
-import com.github.javaparser.printer.DefaultPrettyPrinter;
-import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
-import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
-import com.github.javaparser.printer.configuration.Indentation;
-import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
+import ru.borisov.console.engine.JavaFormattingSupport.TransformResult;
 import ru.borisov.console.model.PatchModels.ChangeOperation;
 import ru.borisov.console.model.PatchModels.ImportSpec;
 
@@ -18,18 +14,24 @@ import java.util.Map;
 public class JavaPackageInfoProcessor {
 
     private final AstHelper ast;
-    private final DefaultPrettyPrinter printer;
+    private final JavaFormattingSupport formattingSupport;
 
     public JavaPackageInfoProcessor(AstHelper ast) {
+        this(ast, new JavaFormattingSupport(ast));
+    }
+
+    public JavaPackageInfoProcessor(AstHelper ast, JavaFormattingSupport formattingSupport) {
         this.ast = ast;
-        DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
-        cfg.addOption(new DefaultConfigurationOption(
-                DefaultPrinterConfiguration.ConfigOption.INDENTATION,
-                new Indentation(Indentation.IndentType.SPACES, 4)));
-        this.printer = new DefaultPrettyPrinter(cfg);
+        this.formattingSupport = formattingSupport;
     }
 
     public String apply(Path targetFile, ChangeOperation op, ProjectWorkspace workspace) throws IOException {
+        return apply(targetFile, op, workspace, false);
+    }
+
+    public String apply(
+            Path targetFile, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
+            throws IOException {
         Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
         boolean markdownJavadoc = Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc")));
 
@@ -53,7 +55,7 @@ public class JavaPackageInfoProcessor {
                 if (payload.containsKey("javadoc")) {
                     ast.applyJavadoc(pd, ast.asString(payload.get("javadoc")), markdownJavadoc);
                 }
-                workspace.writeString(targetFile, printer.print(cu));
+                workspace.writeString(targetFile, formattingSupport.print(cu));
                 yield "CREATED package-info.java: " + op.filePath;
             }
             case MODIFY -> {
@@ -61,29 +63,23 @@ public class JavaPackageInfoProcessor {
                     throw new IllegalStateException("package-info.java not found: " + targetFile);
                 }
                 String source = workspace.readString(targetFile);
-                boolean preserveFormatting = Boolean.TRUE.equals(ast.asBoolean(payload.get("preserveFormatting")));
-                String fallbackWarning = null;
+                boolean preserveFormatting = payload.containsKey("preserveFormatting")
+                        ? Boolean.TRUE.equals(ast.asBoolean(payload.get("preserveFormatting")))
+                        : defaultPreserveFormatting;
 
-                if (preserveFormatting) {
-                    try {
-                        CompilationUnit lppCu = ast.parseCompilationUnit(source, op.filePath);
-                        LexicalPreservingPrinter.setup(lppCu);
-                        applyModify(lppCu, op.filePath, payload, markdownJavadoc);
-                        String rendered = LexicalPreservingPrinter.print(lppCu);
-                        ast.parseCompilationUnit(rendered, op.filePath + " (LPP verification)");
-                        workspace.writeString(targetFile, rendered);
-                        yield "MODIFIED package-info.java: " + op.filePath;
-                    } catch (RuntimeException ex) {
-                        fallbackWarning = " [warning: LexicalPreservingPrinter fallback to DefaultPrettyPrinter: "
-                                + ex.getMessage() + "]";
-                    }
-                }
+                TransformResult<Boolean> result = formattingSupport.transform(
+                        op.filePath,
+                        () -> ast.parseCompilationUnit(source, op.filePath),
+                        preserveFormatting,
+                        cu -> {
+                            applyModify(cu, op.filePath, payload, markdownJavadoc);
+                            return Boolean.TRUE;
+                        }
+                );
 
-                CompilationUnit cu = ast.parseCompilationUnit(source, op.filePath);
-                applyModify(cu, op.filePath, payload, markdownJavadoc);
-                workspace.writeString(targetFile, printer.print(cu));
+                workspace.writeString(targetFile, result.rendered());
                 String msg = "MODIFIED package-info.java: " + op.filePath;
-                yield fallbackWarning == null ? msg : msg + fallbackWarning;
+                yield result.fallbackWarning() == null ? msg : msg + result.fallbackWarning();
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {

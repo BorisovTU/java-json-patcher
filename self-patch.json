@@ -1,896 +1,137 @@
 {
   "schemaVersion": "1.0",
-  "description": "WorkspaceAwareTypeSolver, LexicalPreservingPrinter в ProjectReferenceUpdater (с корректным обновлением VariableDeclarator.setType), preserveFormatting в JavaCommentProcessor и тесты",
+  "description": "Добавление JavaFormattingSupportTest, интеграционных тестов для глобального preserveFormatting, расширенного рефакторинга (перегрузки, Outer.Inner, паттерны, --classpath) и надёжности CLI/Workspace (BOM, --verify-timeout, --json)",
   "changes": [
     {
-      "id": "workspace-add-get-overlay-paths",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectWorkspace.java",
-      "target": {
-        "enclosingType": "ProjectWorkspace"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["public"],
-        "returnType": "Set<Path>",
-        "name": "getOverlayPaths",
-        "body": "{ return Collections.unmodifiableSet(stagingOverlay.keySet()); }"
-      }
-    },
-    {
-      "id": "symbol-solver-support-workspace-aware",
+      "id": "create-formatting-support-test",
       "action": "CREATE",
       "targetType": "JAVA_TYPE",
-      "filePath": "src/main/java/ru/borisov/console/engine/SymbolSolverSupport.java",
+      "filePath": "src/test/java/ru/borisov/console/JavaFormattingSupportTest.java",
       "payload": {
         "overwrite": true,
-        "packageName": "ru.borisov.console.engine",
+        "packageName": "ru.borisov.console",
         "imports": [
-          "com.github.javaparser.JavaParser",
-          "com.github.javaparser.ParseResult",
+          "com.fasterxml.jackson.databind.ObjectMapper",
           "com.github.javaparser.ParserConfiguration",
-          "com.github.javaparser.ast.CompilationUnit",
-          "com.github.javaparser.ast.PackageDeclaration",
-          "com.github.javaparser.ast.body.BodyDeclaration",
-          "com.github.javaparser.ast.body.TypeDeclaration",
-          "com.github.javaparser.ast.modules.ModuleExportsDirective",
-          "com.github.javaparser.resolution.TypeSolver",
-          "com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration",
-          "com.github.javaparser.resolution.model.SymbolReference",
-          "com.github.javaparser.symbolsolver.JavaSymbolSolver",
-          "com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFacade",
-          "com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver",
-          "com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver",
+          "com.github.javaparser.ast.body.ClassOrInterfaceDeclaration",
+          "com.github.javaparser.ast.body.FieldDeclaration",
+          "com.github.javaparser.ast.body.VariableDeclarator",
+          "org.junit.jupiter.api.Test",
+          "ru.borisov.console.engine.AstHelper",
+          "ru.borisov.console.engine.JavaFormattingSupport",
+          "ru.borisov.console.engine.JavaFormattingSupport.TransformResult",
+          "java.util.concurrent.atomic.AtomicInteger",
+          "static org.junit.jupiter.api.Assertions.*"
+        ],
+        "rawCode": "class JavaFormattingSupportTest {\n\n    private final AstHelper ast = new AstHelper(ParserConfiguration.LanguageLevel.JAVA_21, new ObjectMapper());\n    private final JavaFormattingSupport support = new JavaFormattingSupport(ast);\n\n    @Test\n    void shouldPreserveCustomSpacingAndCommentsWhenPreserveFormattingIsTrue() {\n        String source = \"\"\"\n                package demo;\n\n                public class Sample {\n                  private int   spaced  =  1; // keep comment\n\n\n                  void tiny(){int a=1;}\n                  private int target = 2;\n                }\n                \"\"\";\n\n        TransformResult<Boolean> res = support.transform(\n                \"Sample.java\",\n                () -> ast.parseCompilationUnit(source, \"Sample.java\"),\n                true,\n                cu -> {\n                    ClassOrInterfaceDeclaration cls = cu.getClassByName(\"Sample\").orElseThrow();\n                    FieldDeclaration fd = cls.getFieldByName(\"target\").orElseThrow();\n                    fd.getVariable(0).setName(\"renamedTarget\");\n                    return Boolean.TRUE;\n                },\n                Boolean.TRUE::equals\n        );\n\n        assertTrue(res.applied());\n        assertNull(res.fallbackWarning());\n        assertTrue(res.rendered().contains(\"private int   spaced  =  1; // keep comment\"), res.rendered());\n        assertTrue(res.rendered().contains(\"void tiny(){int a=1;}\"), res.rendered());\n        assertTrue(res.rendered().contains(\"private int renamedTarget = 2;\"), res.rendered());\n    }\n\n    @Test\n    void shouldReturnNotAppliedWhenPredicateReturnsFalse() {\n        String source = \"package demo; class Empty {}\";\n        TransformResult<Boolean> res = support.transform(\n                \"Empty.java\",\n                () -> ast.parseCompilationUnit(source, \"Empty.java\"),\n                true,\n                cu -> Boolean.FALSE,\n                Boolean.TRUE::equals\n        );\n\n        assertFalse(res.applied());\n        assertNull(res.rendered());\n        assertNull(res.fallbackWarning());\n    }\n\n    @Test\n    void shouldFormatWithFourSpacesWhenPreserveFormattingIsFalse() {\n        String source = \"package demo;\\npublic class Compact{int x=1;}\\n\";\n        TransformResult<Boolean> res = support.transform(\n                \"Compact.java\",\n                () -> ast.parseCompilationUnit(source, \"Compact.java\"),\n                false,\n                cu -> {\n                    cu.getClassByName(\"Compact\").orElseThrow()\n                            .getFieldByName(\"x\").orElseThrow()\n                            .getVariable(0).setName(\"y\");\n                    return Boolean.TRUE;\n                },\n                Boolean.TRUE::equals\n        );\n\n        assertTrue(res.applied());\n        assertNull(res.fallbackWarning());\n        assertTrue(res.rendered().contains(\"    int y = 1;\"), res.rendered());\n    }\n\n    @Test\n    void shouldFallbackToDefaultPrettyPrinterWithWarningWhenLppFails() {\n        String source = \"package demo;\\npublic class Fallback {\\n  private int   x = 1;\\n}\\n\";\n        AtomicInteger attempts = new AtomicInteger(0);\n\n        TransformResult<String> res = support.transform(\n                \"Fallback.java\",\n                () -> ast.parseCompilationUnit(source, \"Fallback.java\"),\n                true,\n                cu -> {\n                    if (attempts.incrementAndGet() == 1) {\n                        throw new IllegalStateException(\"Simulated LPP failure\");\n                    }\n                    VariableDeclarator vd = cu.getClassByName(\"Fallback\").orElseThrow()\n                            .getFieldByName(\"x\").orElseThrow().getVariable(0);\n                    vd.setName(\"y\");\n                    return \"renamed\";\n                }\n        );\n\n        assertTrue(res.applied());\n        assertEquals(\"renamed\", res.result());\n        assertNotNull(res.fallbackWarning());\n        assertTrue(res.fallbackWarning().contains(\"LexicalPreservingPrinter fallback to DefaultPrettyPrinter\"));\n        assertTrue(res.fallbackWarning().contains(\"Simulated LPP failure\"));\n        assertTrue(res.rendered().contains(\"    private int y = 1;\"), res.rendered());\n    }\n}"
+      }
+    },
+    {
+      "id": "create-patch-10-global-preserve-formatting",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "src/test/resources/patches/10-global-preserve-formatting.json",
+      "payload": {
+        "overwrite": true,
+        "content": "{\n  \"schemaVersion\": \"1.0\",\n  \"description\": \"Глобальный preserveFormatting в корне патча и локальное переопределение false\",\n  \"preserveFormatting\": true,\n  \"changes\": [\n    {\n      \"id\": \"add-field-preserve\",\n      \"action\": \"CREATE\",\n      \"targetType\": \"JAVA_FIELD\",\n      \"filePath\": \"src/main/java/com/style/FormattedService.java\",\n      \"target\": { \"enclosingType\": \"FormattedService\" },\n      \"payload\": {\n        \"modifiers\": [\"private\", \"final\"],\n        \"type\": \"int\",\n        \"name\": \"bonus\",\n        \"initializer\": \"5\"\n      }\n    },\n    {\n      \"id\": \"add-method-doc-preserve\",\n      \"action\": \"CREATE\",\n      \"targetType\": \"JAVA_COMMENT\",\n      \"filePath\": \"src/main/java/com/style/FormattedService.java\",\n      \"target\": { \"enclosingType\": \"FormattedService\", \"name\": \"compute\", \"signature\": \"(int)\" },\n      \"payload\": {\n        \"scope\": \"METHOD\",\n        \"kind\": \"JAVADOC\",\n        \"text\": \"Computes result.\"\n      }\n    },\n    {\n      \"id\": \"insert-stmt-preserve\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"JAVA_STATEMENT\",\n      \"filePath\": \"src/main/java/com/style/FormattedService.java\",\n      \"target\": { \"enclosingType\": \"FormattedService\", \"name\": \"compute\", \"signature\": \"(int)\" },\n      \"payload\": {\n        \"operation\": \"INSERT_BEFORE\",\n        \"statementMatch\": \"return value\",\n        \"code\": \"value += bonus;\"\n      }\n    },\n    {\n      \"id\": \"modify-module-preserve\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"JAVA_MODULE\",\n      \"filePath\": \"src/main/java/module-info.java\",\n      \"payload\": {\n        \"addRequires\": [\"java.logging\"]\n      }\n    },\n    {\n      \"id\": \"override-preserve-false\",\n      \"action\": \"CREATE\",\n      \"targetType\": \"JAVA_FIELD\",\n      \"filePath\": \"src/main/java/com/style/Reformatted.java\",\n      \"target\": { \"enclosingType\": \"Reformatted\" },\n      \"payload\": {\n        \"preserveFormatting\": false,\n        \"modifiers\": [\"private\"],\n        \"type\": \"int\",\n        \"name\": \"added\",\n        \"initializer\": \"2\"\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "id": "create-patch-11-advanced-refactoring",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "src/test/resources/patches/11-overload-nested-and-pattern-refactoring.json",
+      "payload": {
+        "overwrite": true,
+        "content": "{\n  \"schemaVersion\": \"1.0\",\n  \"description\": \"Рефакторинг перегрузки по типу параметра, вложенного класса Outer.Inner и перенос внешнего класса с обновлением catch/instanceof/record-pattern\",\n  \"preserveFormatting\": true,\n  \"changes\": [\n    {\n      \"id\": \"rename-int-overload\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"JAVA_METHOD\",\n      \"filePath\": \"src/main/java/com/legacy/Service.java\",\n      \"target\": { \"enclosingType\": \"Service\", \"name\": \"process\", \"signature\": \"(int)\" },\n      \"payload\": { \"newName\": \"processCode\" }\n    },\n    {\n      \"id\": \"rename-nested-item\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"JAVA_TYPE\",\n      \"filePath\": \"src/main/java/com/legacy/Service.java\",\n      \"target\": { \"enclosingType\": \"Service\", \"name\": \"Item\" },\n      \"payload\": { \"newName\": \"Entry\" }\n    },\n    {\n      \"id\": \"move-rename-service\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"JAVA_TYPE\",\n      \"filePath\": \"src/main/java/com/legacy/Service.java\",\n      \"target\": { \"enclosingType\": \"Service\" },\n      \"payload\": { \"newName\": \"Engine\", \"moveToPackage\": \"com.v2\" }\n    },\n    {\n      \"id\": \"move-rename-error\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"JAVA_TYPE\",\n      \"filePath\": \"src/main/java/com/legacy/LegacyError.java\",\n      \"target\": { \"enclosingType\": \"LegacyError\" },\n      \"payload\": { \"newName\": \"DomainError\", \"moveToPackage\": \"com.v2\" }\n    },\n    {\n      \"id\": \"move-rename-pair-token\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"JAVA_TYPE\",\n      \"filePath\": \"src/main/java/com/legacy/PairToken.java\",\n      \"target\": { \"enclosingType\": \"PairToken\" },\n      \"payload\": { \"newName\": \"CoordPair\", \"moveToPackage\": \"com.v2\" }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "id": "create-patch-12-bom-and-verify",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "src/test/resources/patches/12-bom-encoding-and-verify-workflow.json",
+      "payload": {
+        "overwrite": true,
+        "content": "{\n  \"schemaVersion\": \"1.0\",\n  \"description\": \"Патч для проверки сохранения UTF-8 BOM, CRLF, отката при таймауте --verify-cmd и отчёта --json\",\n  \"changes\": [\n    {\n      \"id\": \"bom-java-add-field\",\n      \"action\": \"CREATE\",\n      \"targetType\": \"JAVA_FIELD\",\n      \"filePath\": \"src/main/java/com/bom/BomBean.java\",\n      \"target\": { \"enclosingType\": \"BomBean\" },\n      \"payload\": {\n        \"preserveFormatting\": true,\n        \"modifiers\": [\"private\", \"final\"],\n        \"type\": \"String\",\n        \"name\": \"tag\",\n        \"initializer\": \"\\\"ok\\\"\"\n      }\n    },\n    {\n      \"id\": \"bom-props-modify\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"PROPERTIES_FILE\",\n      \"filePath\": \"src/main/resources/app.properties\",\n      \"payload\": {\n        \"set\": { \"app.status\": \"ready\" }\n      }\n    },\n    {\n      \"id\": \"bom-text-modify\",\n      \"action\": \"MODIFY\",\n      \"targetType\": \"TEXT_FILE\",\n      \"filePath\": \"README.txt\",\n      \"payload\": {\n        \"append\": \"verified\\n\"\n      }\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "id": "create-advanced-refactoring-integration-test",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/test/java/ru/borisov/console/AdvancedRefactoringIntegrationTest.java",
+      "payload": {
+        "overwrite": true,
+        "packageName": "ru.borisov.console",
+        "imports": [
+          "com.github.javaparser.ParserConfiguration",
+          "org.junit.jupiter.api.Test",
+          "org.junit.jupiter.api.io.TempDir",
+          "ru.borisov.console.engine.PatchExecutor",
+          "javax.tools.DiagnosticCollector",
+          "javax.tools.JavaCompiler",
+          "javax.tools.JavaFileObject",
+          "javax.tools.StandardJavaFileManager",
+          "javax.tools.ToolProvider",
           "java.io.IOException",
+          "java.net.URISyntaxException",
+          "java.net.URL",
+          "java.net.URLClassLoader",
           "java.nio.charset.StandardCharsets",
           "java.nio.file.Files",
-          "java.nio.file.InvalidPathException",
           "java.nio.file.Path",
-          "java.util.ArrayList",
-          "java.util.Arrays",
-          "java.util.HashMap",
-          "java.util.LinkedHashSet",
           "java.util.List",
-          "java.util.Map",
+          "java.util.Locale",
           "java.util.Objects",
-          "java.util.Optional",
-          "java.util.Set",
-          "java.util.TreeSet",
-          "java.util.stream.Stream"
+          "java.util.jar.JarEntry",
+          "java.util.jar.JarOutputStream",
+          "java.util.regex.Pattern",
+          "java.util.stream.Stream",
+          "static org.junit.jupiter.api.Assertions.*"
         ],
-        "rawCode": "public final class SymbolSolverSupport {\n\n    private static final List<String> SOURCE_ROOT_SUFFIXES = List.of(\n            \"/src/main/java\",\n            \"/src/test/java\",\n            \"/src/java\",\n            \"/java\"\n    );\n\n    private SymbolSolverSupport() {\n    }\n\n    public static Set<Path> discoverJavaSourceRoots(Path projectRoot) throws IOException {\n        return discoverJavaSourceRoots(projectRoot, null);\n    }\n\n    public static Set<Path> discoverJavaSourceRoots(Path projectRoot, ProjectWorkspace workspace) throws IOException {\n        Set<Path> roots = new LinkedHashSet<>();\n        Path normRoot = projectRoot != null ? projectRoot.toAbsolutePath().normalize() : null;\n        if (normRoot != null && Files.isDirectory(normRoot)) {\n            try (Stream<Path> walk = Files.walk(normRoot)) {\n                walk.filter(Files::isDirectory).forEach(dir -> {\n                    String norm = dir.toString().replace('\\\\', '/');\n                    if (isIgnoredPath(norm)) {\n                        return;\n                    }\n                    for (String suffix : SOURCE_ROOT_SUFFIXES) {\n                        if (norm.endsWith(suffix)) {\n                            roots.add(dir.toAbsolutePath().normalize());\n                            return;\n                        }\n                    }\n                });\n            }\n        }\n        if (workspace != null) {\n            for (Path staged : workspace.getOverlayPaths()) {\n                if (!workspace.exists(staged) || !staged.toString().endsWith(\".java\")) {\n                    continue;\n                }\n                Path dir = staged.toAbsolutePath().normalize().getParent();\n                while (dir != null && (normRoot == null || dir.startsWith(normRoot))) {\n                    String norm = dir.toString().replace('\\\\', '/');\n                    if (!isIgnoredPath(norm)) {\n                        for (String suffix : SOURCE_ROOT_SUFFIXES) {\n                            if (norm.endsWith(suffix)) {\n                                roots.add(dir);\n                                break;\n                            }\n                        }\n                    }\n                    if (normRoot != null && dir.equals(normRoot)) {\n                        break;\n                    }\n                    dir = dir.getParent();\n                }\n            }\n        }\n        if (roots.isEmpty() && normRoot != null) {\n            Path srcDir = normRoot.resolve(\"src\");\n            if (Files.isDirectory(srcDir) || hasStagedFilesUnder(workspace, srcDir)) {\n                roots.add(srcDir);\n            } else {\n                roots.add(normRoot);\n            }\n        }\n        return roots;\n    }\n\n    public static JavaParser createParserWithSymbolSolver(Path projectRoot, ParserConfiguration.LanguageLevel level) throws IOException {\n        return createParserWithSymbolSolver(projectRoot, level, null);\n    }\n\n    public static JavaParser createParserWithSymbolSolver(\n            Path projectRoot, ParserConfiguration.LanguageLevel level, ProjectWorkspace workspace) throws IOException {\n        CombinedTypeSolver combined = new CombinedTypeSolver();\n        combined.add(new ReflectionTypeSolver(false));\n        combined.add(new WorkspaceAwareTypeSolver(projectRoot, workspace, level));\n        ParserConfiguration config = new ParserConfiguration()\n                .setLanguageLevel(level != null ? level : ParserConfiguration.LanguageLevel.JAVA_21)\n                .setTabSize(1)\n                .setSymbolResolver(new JavaSymbolSolver(combined));\n        return new JavaParser(config);\n    }\n\n    public static Optional<CompilationUnit> parseQuietly(JavaParser parser, String source) {\n        try {\n            ParseResult<CompilationUnit> result = parser.parse(source);\n            return result.isSuccessful() ? result.getResult() : Optional.empty();\n        } catch (RuntimeException ignored) {\n            return Optional.empty();\n        }\n    }\n\n    public static void clearCaches() {\n        JavaParserFacade.clearInstances();\n    }\n\n    private static boolean hasStagedFilesUnder(ProjectWorkspace workspace, Path prefix) {\n        if (workspace == null || prefix == null) {\n            return false;\n        }\n        Path normPrefix = prefix.toAbsolutePath().normalize();\n        for (Path p : workspace.getOverlayPaths()) {\n            if (workspace.exists(p) && p.toAbsolutePath().normalize().startsWith(normPrefix)) {\n                return true;\n            }\n        }\n        return false;\n    }\n\n    private static boolean isIgnoredPath(String norm) {\n        return norm.contains(\"/.git/\") || norm.endsWith(\"/.git\")\n                || norm.contains(\"/target/\") || norm.endsWith(\"/target\")\n                || norm.contains(\"/build/\") || norm.endsWith(\"/build\")\n                || norm.contains(\"/.idea/\") || norm.endsWith(\"/.idea\")\n                || norm.contains(\"/node_modules/\") || norm.endsWith(\"/node_modules\");\n    }\n\n    public static class WorkspaceAwareTypeSolver implements TypeSolver {\n\n        private TypeSolver parent;\n        private final ProjectWorkspace workspace;\n        private final Set<Path> sourceRoots;\n        private final JavaParser rawParser;\n        private final Map<Path, Optional<CompilationUnit>> parsedFiles = new HashMap<>();\n        private final Map<String, SymbolReference<ResolvedReferenceTypeDeclaration>> foundTypes = new HashMap<>();\n        private final Map<String, List<String>> modulesToExportedPackages = new HashMap<>();\n        private boolean modulesLoaded;\n\n        public WorkspaceAwareTypeSolver(\n                Path projectRoot, ProjectWorkspace workspace, ParserConfiguration.LanguageLevel level) throws IOException {\n            this.workspace = workspace;\n            this.sourceRoots = discoverJavaSourceRoots(projectRoot, workspace);\n            ParserConfiguration cfg = new ParserConfiguration()\n                    .setLanguageLevel(level != null ? level : ParserConfiguration.LanguageLevel.JAVA_21)\n                    .setTabSize(1);\n            this.rawParser = new JavaParser(cfg);\n        }\n\n        @Override\n        public TypeSolver getParent() {\n            return parent;\n        }\n\n        @Override\n        public void setParent(TypeSolver parent) {\n            Objects.requireNonNull(parent, \"parent must not be null\");\n            if (this.parent != null) {\n                throw new IllegalStateException(\"This TypeSolver already has a parent.\");\n            }\n            if (parent == this) {\n                throw new IllegalStateException(\"The parent of this TypeSolver cannot be itself.\");\n            }\n            this.parent = parent;\n        }\n\n        @Override\n        public SymbolReference<ResolvedReferenceTypeDeclaration> tryToSolveType(String name) {\n            if (name == null || name.isBlank()) {\n                return SymbolReference.unsolved();\n            }\n            SymbolReference<ResolvedReferenceTypeDeclaration> cached = foundTypes.get(name);\n            if (cached != null) {\n                return cached;\n            }\n            SymbolReference<ResolvedReferenceTypeDeclaration> solved = tryToSolveTypeUncached(name);\n            foundTypes.put(name, solved);\n            return solved;\n        }\n\n        @Override\n        public SymbolReference<ResolvedReferenceTypeDeclaration> tryToSolveTypeInModule(\n                String qualifiedModuleName, String simpleTypeName) {\n            if (qualifiedModuleName == null || qualifiedModuleName.isBlank()\n                    || simpleTypeName == null || simpleTypeName.isBlank()) {\n                return SymbolReference.unsolved();\n            }\n            ensureModulesLoaded();\n            List<String> exportedPackages = modulesToExportedPackages.get(qualifiedModuleName);\n            if (exportedPackages != null) {\n                for (String pkg : exportedPackages) {\n                    SymbolReference<ResolvedReferenceTypeDeclaration> maybeSolved = tryToSolveType(pkg + \".\" + simpleTypeName);\n                    if (maybeSolved.isSolved()) {\n                        return maybeSolved;\n                    }\n                }\n            }\n            return SymbolReference.unsolved();\n        }\n\n        private void ensureModulesLoaded() {\n            if (modulesLoaded) {\n                return;\n            }\n            modulesLoaded = true;\n            for (Path root : sourceRoots) {\n                Path modInfo;\n                try {\n                    modInfo = root.resolve(\"module-info.java\").normalize();\n                } catch (InvalidPathException ignored) {\n                    continue;\n                }\n                parseFile(modInfo).flatMap(CompilationUnit::getModule).ifPresent(md -> {\n                    List<String> exports = new ArrayList<>();\n                    md.getDirectives().forEach(d -> {\n                        if (d instanceof ModuleExportsDirective exp) {\n                            exports.add(exp.getNameAsString());\n                        }\n                    });\n                    modulesToExportedPackages.put(md.getNameAsString(), exports);\n                });\n            }\n        }\n\n        private SymbolReference<ResolvedReferenceTypeDeclaration> tryToSolveTypeUncached(String name) {\n            String[] parts = name.split(\"\\\\.\");\n            for (int i = parts.length; i > 0; i--) {\n                StringBuilder relPathBuilder = new StringBuilder();\n                for (int j = 0; j < i; j++) {\n                    if (j > 0) {\n                        relPathBuilder.append('/');\n                    }\n                    relPathBuilder.append(parts[j]);\n                }\n                String relJavaPath = relPathBuilder + \".java\";\n                StringBuilder typeNameBuilder = new StringBuilder();\n                for (int j = i - 1; j < parts.length; j++) {\n                    if (j > i - 1) {\n                        typeNameBuilder.append('.');\n                    }\n                    typeNameBuilder.append(parts[j]);\n                }\n                String typeName = typeNameBuilder.toString();\n                String packageName = i == 1 ? \"\" : String.join(\".\", Arrays.copyOfRange(parts, 0, i - 1));\n\n                for (Path root : sourceRoots) {\n                    Path candidate;\n                    try {\n                        candidate = root.resolve(relJavaPath).normalize();\n                    } catch (InvalidPathException ignored) {\n                        continue;\n                    }\n                    Optional<CompilationUnit> cuOpt = parseFile(candidate);\n                    if (cuOpt.isPresent()) {\n                        String cuPkg = cuOpt.get().getPackageDeclaration()\n                                .map(PackageDeclaration::getNameAsString).orElse(\"\");\n                        if (cuPkg.equals(packageName)) {\n                            Optional<TypeDeclaration<?>> td = findTypeDeclaration(cuOpt.get(), typeName);\n                            if (td.isPresent()) {\n                                return SymbolReference.solved(\n                                        JavaParserFacade.get(getRoot()).getTypeDeclaration(td.get()));\n                            }\n                        }\n                    }\n                }\n\n                String relPkgDir = packageName.isEmpty() ? \"\" : packageName.replace('.', '/');\n                for (Path root : sourceRoots) {\n                    Path pkgDir;\n                    try {\n                        pkgDir = relPkgDir.isEmpty() ? root : root.resolve(relPkgDir).normalize();\n                    } catch (InvalidPathException ignored) {\n                        continue;\n                    }\n                    for (Path javaFile : listJavaFilesInDir(pkgDir)) {\n                        Optional<CompilationUnit> cuOpt = parseFile(javaFile);\n                        if (cuOpt.isPresent()) {\n                            String cuPkg = cuOpt.get().getPackageDeclaration()\n                                    .map(PackageDeclaration::getNameAsString).orElse(\"\");\n                            if (cuPkg.equals(packageName)) {\n                                Optional<TypeDeclaration<?>> td = findTypeDeclaration(cuOpt.get(), typeName);\n                                if (td.isPresent()) {\n                                    return SymbolReference.solved(\n                                            JavaParserFacade.get(getRoot()).getTypeDeclaration(td.get()));\n                                }\n                            }\n                        }\n                    }\n                }\n            }\n            return SymbolReference.unsolved();\n        }\n\n        private List<Path> listJavaFilesInDir(Path pkgDir) {\n            Set<Path> result = new TreeSet<>();\n            Path normDir = pkgDir.toAbsolutePath().normalize();\n            if (Files.isDirectory(normDir)) {\n                try (Stream<Path> entries = Files.list(normDir)) {\n                    entries.filter(p -> p.toString().endsWith(\".java\"))\n                            .map(p -> p.toAbsolutePath().normalize())\n                            .filter(this::isRegularJavaFile)\n                            .forEach(result::add);\n                } catch (IOException ignored) {\n                }\n            }\n            if (workspace != null) {\n                for (Path staged : workspace.getOverlayPaths()) {\n                    Path norm = staged.toAbsolutePath().normalize();\n                    if (normDir.equals(norm.getParent()) && isRegularJavaFile(norm)) {\n                        result.add(norm);\n                    }\n                }\n            }\n            return new ArrayList<>(result);\n        }\n\n        private Optional<CompilationUnit> parseFile(Path file) {\n            Path norm = file.toAbsolutePath().normalize();\n            Optional<CompilationUnit> cached = parsedFiles.get(norm);\n            if (cached != null) {\n                return cached;\n            }\n            if (!isRegularJavaFile(norm)) {\n                parsedFiles.put(norm, Optional.empty());\n                return Optional.empty();\n            }\n            try {\n                String content = workspace != null\n                        ? workspace.readString(norm)\n                        : Files.readString(norm, StandardCharsets.UTF_8);\n                ParseResult<CompilationUnit> result = rawParser.parse(content);\n                if (result.isSuccessful() && result.getResult().isPresent()) {\n                    CompilationUnit cu = result.getResult().get();\n                    new JavaSymbolSolver(getRoot()).inject(cu);\n                    Optional<CompilationUnit> opt = Optional.of(cu);\n                    parsedFiles.put(norm, opt);\n                    return opt;\n                }\n            } catch (IOException | RuntimeException ignored) {\n            }\n            parsedFiles.put(norm, Optional.empty());\n            return Optional.empty();\n        }\n\n        private boolean isRegularJavaFile(Path norm) {\n            if (!norm.toString().endsWith(\".java\")) {\n                return false;\n            }\n            if (workspace != null && workspace.getOverlayPaths().contains(norm)) {\n                return workspace.exists(norm);\n            }\n            return Files.isRegularFile(norm);\n        }\n\n        private Optional<TypeDeclaration<?>> findTypeDeclaration(CompilationUnit cu, String typeName) {\n            String[] segments = typeName.split(\"\\\\.\");\n            TypeDeclaration<?> current = null;\n            for (TypeDeclaration<?> td : cu.getTypes()) {\n                if (td.getNameAsString().equals(segments[0])) {\n                    current = td;\n                    break;\n                }\n            }\n            if (current == null) {\n                return Optional.empty();\n            }\n            for (int i = 1; i < segments.length; i++) {\n                String seg = segments[i];\n                TypeDeclaration<?> next = null;\n                for (BodyDeclaration<?> member : current.getMembers()) {\n                    if (member instanceof TypeDeclaration<?> nested && nested.getNameAsString().equals(seg)) {\n                        next = nested;\n                        break;\n                    }\n                }\n                if (next == null) {\n                    return Optional.empty();\n                }\n                current = next;\n            }\n            return Optional.of(current);\n        }\n    }\n}"
-      }
-    },
-    {
-      "id": "ref-updater-import-type-expr",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": {
-        "importName": "com.github.javaparser.ast.expr.TypeExpr"
-      }
-    },
-    {
-      "id": "ref-updater-import-node-list",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.NodeList" }
-    },
-    {
-      "id": "ref-updater-import-ann-member-decl",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.body.AnnotationMemberDeclaration" }
-    },
-    {
-      "id": "ref-updater-import-class-or-iface-decl",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.body.ClassOrInterfaceDeclaration" }
-    },
-    {
-      "id": "ref-updater-import-ctor-decl",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.body.ConstructorDeclaration" }
-    },
-    {
-      "id": "ref-updater-import-enum-decl",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.body.EnumDeclaration" }
-    },
-    {
-      "id": "ref-updater-import-parameter",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.body.Parameter" }
-    },
-    {
-      "id": "ref-updater-import-record-decl",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.body.RecordDeclaration" }
-    },
-    {
-      "id": "ref-updater-import-array-creation",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.expr.ArrayCreationExpr" }
-    },
-    {
-      "id": "ref-updater-import-cast-expr",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.expr.CastExpr" }
-    },
-    {
-      "id": "ref-updater-import-class-expr",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.expr.ClassExpr" }
-    },
-    {
-      "id": "ref-updater-import-object-creation",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.expr.ObjectCreationExpr" }
-    },
-    {
-      "id": "ref-updater-import-catch-clause",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.stmt.CatchClause" }
-    },
-    {
-      "id": "ref-updater-import-explicit-ctor-stmt",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt" }
-    },
-    {
-      "id": "ref-updater-import-ref-type",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.type.ReferenceType" }
-    },
-    {
-      "id": "ref-updater-import-type-parameter",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "com.github.javaparser.ast.type.TypeParameter" }
-    },
-    {
-      "id": "ref-updater-import-bi-predicate",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "payload": { "importName": "java.util.function.BiPredicate" }
-    },
-    {
-      "id": "ref-updater-mod-solver-parser-safe-single",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "createSolverParserSafe",
-        "signature": "(Path)"
-      },
-      "payload": {
-        "body": "{\n    return createSolverParserSafe(projectRoot, null);\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-solver-parser-safe-workspace",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "JavaParser",
-        "name": "createSolverParserSafe",
-        "parameters": [
-          { "type": "Path", "name": "projectRoot" },
-          { "type": "ProjectWorkspace", "name": "workspace" }
-        ],
-        "body": "{\n    try {\n        return SymbolSolverSupport.createParserWithSymbolSolver(projectRoot, ast.getLanguageLevel(), workspace);\n    } catch (Exception ignored) {\n        return null;\n    }\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-parse-for-transform",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "CompilationUnit",
-        "name": "parseForTransform",
-        "parameters": [
-          { "type": "Path", "name": "file" },
-          { "type": "String", "name": "src" },
-          { "type": "JavaParser", "name": "solverParser" }
-        ],
-        "body": "{\n    return (solverParser != null\n            ? SymbolSolverSupport.parseQuietly(solverParser, src)\n            : Optional.<CompilationUnit>empty())\n            .orElseGet(() -> ast.parseCompilationUnit(src, file.toString()));\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-apply-cu-transform",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "applyCuTransform",
-        "signature": "(Path, String, ProjectWorkspace, JavaParser, Function<CompilationUnit, Boolean>)"
-      },
-      "payload": {
-        "body": "{\n    return applyCuTransform(file, src, workspace, solverParser, true, mutator);\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-apply-cu-transform-lpp",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "applyCuTransform",
-        "parameters": [
-          { "type": "Path", "name": "file" },
-          { "type": "String", "name": "src" },
-          { "type": "ProjectWorkspace", "name": "workspace" },
-          { "type": "JavaParser", "name": "solverParser" },
-          { "type": "boolean", "name": "preserveFormatting" },
-          { "type": "Function<CompilationUnit, Boolean>", "name": "mutator" }
-        ],
-        "body": "{\n    if (preserveFormatting) {\n        try {\n            CompilationUnit lppCu = parseForTransform(file, src, solverParser);\n            LexicalPreservingPrinter.setup(lppCu);\n            if (!Boolean.TRUE.equals(mutator.apply(lppCu))) {\n                return false;\n            }\n            String rendered = LexicalPreservingPrinter.print(lppCu);\n            CompilationUnit reparsed = ast.parseCompilationUnit(rendered, file + \" (LPP verification)\");\n            if (!printer.print(reparsed).equals(printer.print(lppCu))) {\n                throw new IllegalStateException(\"LexicalPreservingPrinter output diverged from AST\");\n            }\n            workspace.writeString(file, rendered);\n            return true;\n        } catch (RuntimeException ignored) {\n        }\n    }\n    CompilationUnit cu;\n    try {\n        cu = parseForTransform(file, src, solverParser);\n    } catch (RuntimeException ignored) {\n        return false;\n    }\n    if (!Boolean.TRUE.equals(mutator.apply(cu))) {\n        return false;\n    }\n    workspace.writeString(file, printer.print(cu));\n    return true;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-replace-comment-content",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "void",
-        "name": "replaceCommentContent",
-        "parameters": [
-          { "type": "Comment", "name": "comment" },
-          { "type": "String", "name": "updatedContent" }
-        ],
-        "body": "{\n    Optional<Node> owner = comment.getCommentedNode();\n    if (owner.isPresent()) {\n        Comment updated = comment.clone();\n        updated.setContent(updatedContent);\n        owner.get().setComment(updated);\n    } else {\n        comment.setContent(updatedContent);\n    }\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-apply-qualified-type-replacement",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "void",
-        "name": "applyQualifiedTypeReplacement",
-        "parameters": [
-          { "type": "ClassOrInterfaceType", "name": "target" },
-          { "type": "String", "name": "replaceFqn" }
-        ],
-        "body": "{\n    ClassOrInterfaceType replacement = ast.parseClassOrInterfaceType(replaceFqn);\n    target.setName(replacement.getName().clone());\n    target.setScope(replacement.getScope().map(ClassOrInterfaceType::clone).orElse(null));\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-rewrite-subtree-types",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "rewriteSubtreeTypes",
-        "parameters": [
-          { "type": "Node", "name": "origRoot" },
-          { "type": "Node", "name": "clonedRoot" },
-          { "type": "BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType>", "name": "mutator" }
-        ],
-        "body": "{\n    List<ClassOrInterfaceType> origCits = origRoot.findAll(ClassOrInterfaceType.class);\n    List<ClassOrInterfaceType> clonedCits = clonedRoot.findAll(ClassOrInterfaceType.class);\n    boolean changed = false;\n    int count = Math.min(origCits.size(), clonedCits.size());\n    for (int i = 0; i < count; i++) {\n        if (mutator.test(origCits.get(i), clonedCits.get(i))) {\n            changed = true;\n        }\n    }\n    return changed;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-rewrite-class-type-list",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "rewriteClassTypeList",
-        "parameters": [
-          { "type": "NodeList<ClassOrInterfaceType>", "name": "list" },
-          { "type": "BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType>", "name": "mutator" },
-          { "type": "Set<Node>", "name": "updatedSubtrees" }
-        ],
-        "body": "{\n    boolean changed = false;\n    for (int i = 0; i < list.size(); i++) {\n        ClassOrInterfaceType orig = list.get(i);\n        ClassOrInterfaceType clone = orig.clone();\n        if (rewriteSubtreeTypes(orig, clone, mutator)) {\n            ClassOrInterfaceType parsed = ast.parseClassOrInterfaceType(clone.toString());\n            list.set(i, parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n    }\n    return changed;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-rewrite-ref-type-list",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "rewriteReferenceTypeList",
-        "parameters": [
-          { "type": "NodeList<ReferenceType>", "name": "list" },
-          { "type": "BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType>", "name": "mutator" },
-          { "type": "Set<Node>", "name": "updatedSubtrees" }
-        ],
-        "body": "{\n    boolean changed = false;\n    for (int i = 0; i < list.size(); i++) {\n        ReferenceType orig = list.get(i);\n        ReferenceType clone = orig.clone();\n        if (rewriteSubtreeTypes(orig, clone, mutator)) {\n            ReferenceType parsed = (ReferenceType) ast.parseType(clone.toString());\n            list.set(i, parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n    }\n    return changed;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-rewrite-type-arg-list",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "Optional<NodeList<com.github.javaparser.ast.type.Type>>",
-        "name": "rewriteTypeArgumentList",
-        "parameters": [
-          { "type": "NodeList<com.github.javaparser.ast.type.Type>", "name": "origArgs" },
-          { "type": "BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType>", "name": "mutator" },
-          { "type": "Set<Node>", "name": "updatedSubtrees" }
-        ],
-        "body": "{\n    NodeList<com.github.javaparser.ast.type.Type> newArgs = new NodeList<>();\n    boolean argsChanged = false;\n    for (com.github.javaparser.ast.type.Type origArg : origArgs) {\n        com.github.javaparser.ast.type.Type clone = origArg.clone();\n        if (rewriteSubtreeTypes(origArg, clone, mutator)) {\n            com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());\n            newArgs.add(parsed);\n            updatedSubtrees.add(parsed);\n            argsChanged = true;\n        } else {\n            newArgs.add(ast.parseType(origArg.toString()));\n        }\n    }\n    return argsChanged ? Optional.of(newArgs) : Optional.empty();\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-is-inside-any-subtree",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "isInsideAnySubtree",
-        "parameters": [
-          { "type": "Node", "name": "node" },
-          { "type": "Set<Node>", "name": "roots" }
-        ],
-        "body": "{\n    Node cur = node;\n    while (cur != null) {\n        if (roots.contains(cur)) {\n            return true;\n        }\n        cur = cur.getParentNode().orElse(null);\n    }\n    return false;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-rewrite-class-or-interface-types",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "rewriteClassOrInterfaceTypes",
-        "parameters": [
-          { "type": "CompilationUnit", "name": "cu" },
-          { "type": "BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType>", "name": "mutator" }
-        ],
-        "body": "{\n    boolean changed = false;\n    Set<Node> updatedSubtrees = Collections.newSetFromMap(new IdentityHashMap<>());\n    for (VariableDeclarator vd : cu.findAll(VariableDeclarator.class)) {\n        com.github.javaparser.ast.type.Type orig = vd.getType();\n        com.github.javaparser.ast.type.Type clone = orig.clone();\n        if (rewriteSubtreeTypes(orig, clone, mutator)) {\n            com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());\n            vd.setType(parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n    }\n    for (Parameter p : cu.findAll(Parameter.class)) {\n        if (p.getParentNode().orElse(null) instanceof CatchClause) {\n            continue;\n        }\n        com.github.javaparser.ast.type.Type orig = p.getType();\n        com.github.javaparser.ast.type.Type clone = orig.clone();\n        if (rewriteSubtreeTypes(orig, clone, mutator)) {\n            com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());\n            p.setType(parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n    }\n    for (MethodDeclaration md : cu.findAll(MethodDeclaration.class)) {\n        com.github.javaparser.ast.type.Type orig = md.getType();\n        com.github.javaparser.ast.type.Type clone = orig.clone();\n        if (rewriteSubtreeTypes(orig, clone, mutator)) {\n            com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());\n            md.setType(parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n        changed |= rewriteReferenceTypeList(md.getThrownExceptions(), mutator, updatedSubtrees);\n    }\n    for (ConstructorDeclaration cd : cu.findAll(ConstructorDeclaration.class)) {\n        changed |= rewriteReferenceTypeList(cd.getThrownExceptions(), mutator, updatedSubtrees);\n    }\n    for (AnnotationMemberDeclaration amd : cu.findAll(AnnotationMemberDeclaration.class)) {\n        com.github.javaparser.ast.type.Type orig = amd.getType();\n        com.github.javaparser.ast.type.Type clone = orig.clone();\n        if (rewriteSubtreeTypes(orig, clone, mutator)) {\n            com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());\n            amd.setType(parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n    }\n    for (ClassOrInterfaceDeclaration cid : cu.findAll(ClassOrInterfaceDeclaration.class)) {\n        changed |= rewriteClassTypeList(cid.getExtendedTypes(), mutator, updatedSubtrees);\n        changed |= rewriteClassTypeList(cid.getImplementedTypes(), mutator, updatedSubtrees);\n        changed |= rewriteClassTypeList(cid.getPermittedTypes(), mutator, updatedSubtrees);\n    }\n    for (RecordDeclaration rd : cu.findAll(RecordDeclaration.class)) {\n        changed |= rewriteClassTypeList(rd.getImplementedTypes(), mutator, updatedSubtrees);\n    }\n    for (EnumDeclaration ed : cu.findAll(EnumDeclaration.class)) {\n        changed |= rewriteClassTypeList(ed.getImplementedTypes(), mutator, updatedSubtrees);\n    }\n    for (TypeParameter tp : cu.findAll(TypeParameter.class)) {\n        changed |= rewriteClassTypeList(tp.getTypeBound(), mutator, updatedSubtrees);\n    }\n    for (CastExpr cast : cu.findAll(CastExpr.class)) {\n        com.github.javaparser.ast.type.Type orig = cast.getType();\n        com.github.javaparser.ast.type.Type clone = orig.clone();\n        if (rewriteSubtreeTypes(orig, clone, mutator)) {\n            com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());\n            cast.setType(parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n    }\n    for (MethodCallExpr mce : cu.findAll(MethodCallExpr.class)) {\n        if (mce.getTypeArguments().isPresent()) {\n            Optional<NodeList<com.github.javaparser.ast.type.Type>> updated = rewriteTypeArgumentList(mce.getTypeArguments().get(), mutator, updatedSubtrees);\n            if (updated.isPresent()) {\n                mce.setTypeArguments(updated.get());\n                changed = true;\n            }\n        }\n    }\n    for (ExplicitConstructorInvocationStmt ecis : cu.findAll(ExplicitConstructorInvocationStmt.class)) {\n        if (ecis.getTypeArguments().isPresent()) {\n            Optional<NodeList<com.github.javaparser.ast.type.Type>> updated = rewriteTypeArgumentList(ecis.getTypeArguments().get(), mutator, updatedSubtrees);\n            if (updated.isPresent()) {\n                ecis.setTypeArguments(updated.get());\n                changed = true;\n            }\n        }\n    }\n    for (Expression expr : new ArrayList<>(cu.findAll(Expression.class))) {\n        if (!(expr instanceof ObjectCreationExpr\n                || expr instanceof ArrayCreationExpr\n                || expr instanceof ClassExpr\n                || expr instanceof MethodReferenceExpr)) {\n            continue;\n        }\n        if (expr.findAncestor(CompilationUnit.class).isEmpty() || isInsideAnySubtree(expr, updatedSubtrees)) {\n            continue;\n        }\n        Expression clone = expr.clone();\n        if (rewriteSubtreeTypes(expr, clone, mutator)) {\n            Expression parsed = ast.parseExpression(clone.toString());\n            expr.replace(parsed);\n            updatedSubtrees.add(parsed);\n            changed = true;\n        }\n    }\n    for (ClassOrInterfaceType t : new ArrayList<>(cu.findAll(ClassOrInterfaceType.class))) {\n        if (t.findAncestor(CompilationUnit.class).isEmpty() || isInsideAnySubtree(t, updatedSubtrees)) {\n            continue;\n        }\n        if (mutator.test(t, t)) {\n            changed = true;\n        }\n    }\n    return changed;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-is-resolved-type-or-subtype",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "isResolvedTypeOrSubtype",
-        "parameters": [
-          { "type": "ResolvedType", "name": "rt" },
-          { "type": "String", "name": "ownerFqn" }
-        ],
-        "body": "{\n    if (rt == null || !rt.isReferenceType()) {\n        return false;\n    }\n    ResolvedReferenceType ref = rt.asReferenceType();\n    if (ref.getQualifiedName().equals(ownerFqn)) {\n        return true;\n    }\n    try {\n        for (ResolvedReferenceType anc : ref.getAllAncestors()) {\n            if (anc.getQualifiedName().equals(ownerFqn)) {\n                return true;\n            }\n        }\n    } catch (RuntimeException ignored) {\n    }\n    return false;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-cu-imports-or-same-pkg",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "cuImportsOrSamePackage",
-        "parameters": [
-          { "type": "CompilationUnit", "name": "cu" },
-          { "type": "String", "name": "ownerFqn" }
-        ],
-        "body": "{\n    String ownerPkg = packageOf(ownerFqn);\n    String currentPkg = cu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse(\"\");\n    if (currentPkg.equals(ownerPkg)) {\n        return true;\n    }\n    return cu.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isModule() && (\n            (!i.isAsterisk() && i.getNameAsString().equals(ownerFqn))\n                    || (i.isAsterisk() && i.getNameAsString().equals(ownerPkg))\n    ));\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-is-inside-type-or-subtype",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "isInsideTypeOrSubtype",
-        "parameters": [
-          { "type": "Node", "name": "node" },
-          { "type": "String", "name": "ownerFqn" }
-        ],
-        "body": "{\n    Optional<TypeDeclaration> enc = node.findAncestor(TypeDeclaration.class);\n    if (enc.isEmpty()) {\n        return false;\n    }\n    TypeDeclaration<?> td = enc.get();\n    String encFqn = td.getFullyQualifiedName().orElse(td.getNameAsString());\n    return encFqn.equals(ownerFqn) || isSubtypeOf(td, ownerFqn);\n}"
-      }
-    },
-    {
-      "id": "ref-updater-add-scope-matches-owner",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "boolean",
-        "name": "scopeMatchesOwner",
-        "parameters": [
-          { "type": "Expression", "name": "scope" },
-          { "type": "CompilationUnit", "name": "cu" },
-          { "type": "String", "name": "ownerFqn" },
-          { "type": "String", "name": "ownerSimple" },
-          { "type": "boolean", "name": "insideOwnerCu" }
-        ],
-        "body": "{\n    if (scope instanceof TypeExpr te) {\n        try {\n            if (isResolvedTypeOrSubtype(te.getType().resolve(), ownerFqn)) {\n                return true;\n            }\n        } catch (RuntimeException ignored) {\n        }\n    }\n    try {\n        ResolvedType rt = scope.calculateResolvedType();\n        return isResolvedTypeOrSubtype(rt, ownerFqn);\n    } catch (RuntimeException ignored) {\n    }\n    String sc = scope.toString();\n    if (sc.equals(ownerFqn) || (\"this\".equals(sc) && insideOwnerCu)) {\n        return true;\n    }\n    if (\"super\".equals(sc) && isInsideTypeOrSubtype(scope, ownerFqn)) {\n        return true;\n    }\n    if (sc.equals(ownerSimple)) {\n        return insideOwnerCu || cuImportsOrSamePackage(cu, ownerFqn);\n    }\n    return false;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-update-references-ws-solver",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "updateReferences",
-        "signature": "(Path, ProjectWorkspace, String, String, boolean)"
-      },
-      "payload": {
-        "body": "{\n    Objects.requireNonNull(oldFqn, \"oldFqn must not be null\");\n    Objects.requireNonNull(newFqn, \"newFqn must not be null\");\n    if (oldFqn.equals(newFqn)) {\n        return List.of();\n    }\n    String oldPkg = packageOf(oldFqn);\n    String oldSimple = simpleNameOf(oldFqn);\n    String newPkg = packageOf(newFqn);\n    String newSimple = simpleNameOf(newFqn);\n    Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);\n    List<Path> updatedFiles = new ArrayList<>();\n    JavaParser solverParser = createSolverParserSafe(projectRoot, workspace);\n    try {\n        for (Path file : javaFiles) {\n            if (!workspace.exists(file)) {\n                continue;\n            }\n            String src = workspace.readString(file);\n            boolean modified = applyCuTransform(file, src, workspace, solverParser,\n                    cu -> updateCompilationUnit(cu, oldFqn, newFqn, oldPkg, oldSimple, newPkg, newSimple));\n            if (modified) {\n                updatedFiles.add(file);\n            }\n        }\n    } finally {\n        SymbolSolverSupport.clearCaches();\n    }\n    if (updateConfigs) {\n        updatedFiles.addAll(updateNonJavaReferences(projectRoot, workspace, oldFqn, newFqn, false));\n    }\n    return updatedFiles;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-update-method-refs-ws-solver",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "updateMethodReferences",
-        "signature": "(Path, ProjectWorkspace, String, String, String, String, List<ParameterSpec>, List<String>)"
-      },
-      "payload": {
-        "body": "{\n    if (ownerFqn == null || ownerFqn.isBlank() || oldMethodName == null || oldMethodName.isBlank()) {\n        return List.of();\n    }\n    String effectiveNewName = (newMethodName != null && !newMethodName.isBlank()) ? newMethodName : oldMethodName;\n    boolean rename = !effectiveNewName.equals(oldMethodName);\n    boolean addDefaultArgs = defaultArgs != null && !defaultArgs.isEmpty();\n    if (!rename && !addDefaultArgs && newParameters == null) {\n        return List.of();\n    }\n    Integer expectedOldArgCount = countSignatureParams(oldSignature);\n    String ownerSimple = simpleNameOf(ownerFqn);\n    Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);\n    List<Path> updated = new ArrayList<>();\n    JavaParser solverParser = createSolverParserSafe(projectRoot, workspace);\n    try {\n        for (Path file : javaFiles) {\n            if (!workspace.exists(file)) {\n                continue;\n            }\n            String src = workspace.readString(file);\n            boolean changed = applyCuTransform(file, src, workspace, solverParser, cu -> {\n                boolean mod = false;\n                boolean insideOwnerCu = cuDeclaresType(cu, ownerFqn);\n                boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic()\n                        && (i.getNameAsString().equals(ownerFqn + \".\" + oldMethodName) || i.getNameAsString().equals(ownerFqn)));\n                if (rename) {\n                    for (ImportDeclaration imp : cu.getImports()) {\n                        if (imp.isStatic() && !imp.isAsterisk() && imp.getNameAsString().equals(ownerFqn + \".\" + oldMethodName)) {\n                            imp.setName(ownerFqn + \".\" + effectiveNewName);\n                            mod = true;\n                        }\n                    }\n                }\n                for (MethodCallExpr mce : cu.findAll(MethodCallExpr.class)) {\n                    if (!mce.getNameAsString().equals(oldMethodName)) {\n                        continue;\n                    }\n                    boolean matched = false;\n                    try {\n                        ResolvedMethodDeclaration rmd = mce.resolve();\n                        matched = isMethodMatch(rmd, ownerFqn, oldMethodName, expectedOldArgCount);\n                    } catch (RuntimeException ignored) {\n                        boolean argOk = expectedOldArgCount == null || mce.getArguments().size() == expectedOldArgCount;\n                        if (argOk) {\n                            if (mce.getScope().isPresent()) {\n                                matched = scopeMatchesOwner(mce.getScope().get(), cu, ownerFqn, ownerSimple, insideOwnerCu);\n                            } else {\n                                matched = hasStaticImport || isInsideTypeOrSubtype(mce, ownerFqn);\n                            }\n                        }\n                    }\n                    if (!matched) {\n                        continue;\n                    }\n                    if (rename) {\n                        mce.setName(effectiveNewName);\n                        mod = true;\n                    }\n                    if (addDefaultArgs) {\n                        int targetArgCount = newParameters != null ? newParameters.size() : mce.getArguments().size() + defaultArgs.size();\n                        int argIdx = 0;\n                        while (mce.getArguments().size() < targetArgCount && argIdx < defaultArgs.size()) {\n                            mce.addArgument(ast.parseExpression(defaultArgs.get(argIdx++)));\n                            mod = true;\n                        }\n                    }\n                }\n                if (rename) {\n                    for (MethodReferenceExpr mre : cu.findAll(MethodReferenceExpr.class)) {\n                        if (!mre.getIdentifier().equals(oldMethodName)) {\n                            continue;\n                        }\n                        boolean matched = false;\n                        try {\n                            ResolvedMethodDeclaration rmd = mre.resolve();\n                            matched = isMethodMatch(rmd, ownerFqn, oldMethodName, expectedOldArgCount);\n                        } catch (RuntimeException ignored) {\n                            matched = scopeMatchesOwner(mre.getScope(), cu, ownerFqn, ownerSimple, insideOwnerCu);\n                        }\n                        if (matched) {\n                            mre.setIdentifier(effectiveNewName);\n                            mod = true;\n                        }\n                    }\n                    for (MethodDeclaration md : cu.findAll(MethodDeclaration.class)) {\n                        if (!md.getNameAsString().equals(oldMethodName)) {\n                            continue;\n                        }\n                        if (expectedOldArgCount != null && md.getParameters().size() != expectedOldArgCount) {\n                            continue;\n                        }\n                        Optional<TypeDeclaration> enc = md.findAncestor(TypeDeclaration.class);\n                        if (enc.isPresent()) {\n                            TypeDeclaration<?> td = enc.get();\n                            String encFqn = td.getFullyQualifiedName().orElse(td.getNameAsString());\n                            if (!encFqn.equals(ownerFqn) && isSubtypeOf(td, ownerFqn)) {\n                                md.setName(effectiveNewName);\n                                mod = true;\n                            }\n                        }\n                    }\n                    mod |= updateMemberDocComments(cu, oldMethodName, effectiveNewName);\n                }\n                return mod;\n            });\n            if (changed) {\n                updated.add(file);\n            }\n        }\n    } finally {\n        SymbolSolverSupport.clearCaches();\n    }\n    return updated;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-update-field-refs-ws-solver",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "updateFieldOrEnumConstantReferences",
-        "signature": "(Path, ProjectWorkspace, String, String, String, boolean)"
-      },
-      "payload": {
-        "body": "{\n    if (ownerFqn == null || ownerFqn.isBlank() || oldName == null || newName == null || oldName.equals(newName)) {\n        return List.of();\n    }\n    String ownerSimple = simpleNameOf(ownerFqn);\n    Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);\n    List<Path> updated = new ArrayList<>();\n    JavaParser solverParser = createSolverParserSafe(projectRoot, workspace);\n    try {\n        for (Path file : javaFiles) {\n            if (!workspace.exists(file)) {\n                continue;\n            }\n            String src = workspace.readString(file);\n            boolean changed = applyCuTransform(file, src, workspace, solverParser, cu -> {\n                boolean mod = false;\n                boolean insideOwnerCu = cuDeclaresType(cu, ownerFqn);\n                boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic()\n                        && (i.getNameAsString().equals(ownerFqn + \".\" + oldName) || i.getNameAsString().equals(ownerFqn)));\n                for (ImportDeclaration imp : cu.getImports()) {\n                    if (imp.isStatic() && !imp.isAsterisk() && imp.getNameAsString().equals(ownerFqn + \".\" + oldName)) {\n                        imp.setName(ownerFqn + \".\" + newName);\n                        mod = true;\n                    }\n                }\n                for (FieldAccessExpr fae : cu.findAll(FieldAccessExpr.class)) {\n                    if (!fae.getNameAsString().equals(oldName)) {\n                        continue;\n                    }\n                    boolean matched = false;\n                    try {\n                        ResolvedValueDeclaration rvd = fae.resolve();\n                        matched = isFieldOrEnumMatch(rvd, ownerFqn, oldName);\n                    } catch (RuntimeException ignored) {\n                        matched = scopeMatchesOwner(fae.getScope(), cu, ownerFqn, ownerSimple, insideOwnerCu);\n                    }\n                    if (matched) {\n                        fae.setName(newName);\n                        mod = true;\n                    }\n                }\n                for (NameExpr ne : cu.findAll(NameExpr.class)) {\n                    if (!ne.getNameAsString().equals(oldName)) {\n                        continue;\n                    }\n                    boolean matched = false;\n                    if (isEnumConstant && isEnumSwitchCaseLabel(ne, ownerFqn, ownerSimple)) {\n                        matched = true;\n                    } else {\n                        try {\n                            ResolvedValueDeclaration rvd = ne.resolve();\n                            matched = isFieldOrEnumMatch(rvd, ownerFqn, oldName);\n                        } catch (RuntimeException ignored) {\n                            matched = !isShadowedLocalOrParam(ne, oldName)\n                                    && (hasStaticImport || isInsideTypeOrSubtype(ne, ownerFqn));\n                        }\n                    }\n                    if (matched) {\n                        ne.setName(newName);\n                        mod = true;\n                    }\n                }\n                mod |= updateMemberDocComments(cu, oldName, newName);\n                return mod;\n            });\n            if (changed) {\n                updated.add(file);\n            }\n        }\n    } finally {\n        SymbolSolverSupport.clearCaches();\n    }\n    return updated;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-update-cu-clone-scope-and-vd",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "updateCompilationUnit",
-        "signature": "(CompilationUnit, String, String, String, String, String, String)"
-      },
-      "payload": {
-        "body": "{\n    boolean changed = false;\n    boolean importedOldType = false;\n    String currentPkg = cu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse(\"\");\n    boolean sameOldPackage = currentPkg.equals(oldPkg);\n    for (ImportDeclaration imp : cu.getImports()) {\n        if (imp.isModule()) {\n            continue;\n        }\n        String impName = imp.getNameAsString();\n        if (!imp.isAsterisk() && !imp.isStatic() && impName.equals(oldFqn)) {\n            imp.setName(newFqn);\n            importedOldType = true;\n            changed = true;\n        } else if (imp.isStatic() && (impName.equals(oldFqn) || impName.startsWith(oldFqn + \".\"))) {\n            String suffix = impName.substring(oldFqn.length());\n            imp.setName(newFqn + suffix);\n            changed = true;\n        }\n    }\n    boolean wildcardImportedOldPkg = !oldPkg.isBlank() && cu.getImports().stream()\n            .anyMatch(i -> !i.isStatic() && !i.isModule() && i.isAsterisk() && i.getNameAsString().equals(oldPkg));\n    boolean explicitOtherSameSimple = cu.getImports().stream()\n            .anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule()\n                    && !i.getNameAsString().equals(oldFqn)\n                    && !i.getNameAsString().equals(newFqn)\n                    && simpleNameOf(i.getNameAsString()).equals(oldSimple));\n    boolean implicitOldTypeScope = sameOldPackage || (wildcardImportedOldPkg && !explicitOtherSameSimple);\n    if (cu.getModule().isPresent()) {\n        changed |= updateModuleDirectives(cu.getModule().get(), oldFqn, newFqn);\n    }\n    boolean declaresSameSimpleName = cu.findAll(TypeDeclaration.class).stream()\n            .anyMatch(t -> t.getNameAsString().equals(oldSimple));\n    boolean canMatchSimple = importedOldType || (implicitOldTypeScope && !declaresSameSimpleName);\n    boolean updateSimpleRefs = canMatchSimple && !oldSimple.equals(newSimple);\n    if (updateSimpleRefs) {\n        changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {\n            if (orig.getScope().isEmpty() && orig.getNameAsString().equals(oldSimple) && !resolvesToDifferentType(orig, oldFqn)) {\n                target.setName(newSimple);\n                return true;\n            }\n            return false;\n        });\n        for (NameExpr n : cu.findAll(NameExpr.class)) {\n            if (n.getNameAsString().equals(oldSimple) && !resolvesToNonTypeValue(n)) {\n                n.setName(newSimple);\n                changed = true;\n            }\n        }\n        for (AnnotationExpr a : cu.findAll(AnnotationExpr.class)) {\n            String an = a.getNameAsString();\n            if (an.equals(oldSimple)) {\n                a.setName(newSimple);\n                changed = true;\n            } else if (an.startsWith(oldSimple + \".\")) {\n                a.setName(newSimple + an.substring(oldSimple.length()));\n                changed = true;\n            }\n        }\n    }\n    if (!oldPkg.isBlank()) {\n        changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {\n            if (orig.getScope().isPresent() && qualifiedTypeNameWithoutArgs(orig).equals(oldFqn)) {\n                applyQualifiedTypeReplacement(target, newFqn);\n                return true;\n            }\n            return false;\n        });\n        for (AnnotationExpr a : cu.findAll(AnnotationExpr.class)) {\n            String an = a.getNameAsString();\n            if (an.equals(oldFqn)) {\n                a.setName(newFqn);\n                changed = true;\n            } else if (an.startsWith(oldFqn + \".\")) {\n                a.setName(newFqn + an.substring(oldFqn.length()));\n                changed = true;\n            }\n        }\n        List<FieldAccessExpr> fqnFieldAccesses = cu.findAll(FieldAccessExpr.class).stream()\n                .filter(fa -> fa.toString().equals(oldFqn))\n                .toList();\n        for (FieldAccessExpr fa : fqnFieldAccesses) {\n            if (fa.getParentNode().isPresent()) {\n                fa.replace(ast.parseExpression(newFqn));\n                changed = true;\n            }\n        }\n    }\n    changed |= updateDocComments(cu, oldFqn, newFqn, oldSimple, newSimple, canMatchSimple);\n    if (implicitOldTypeScope && !declaresSameSimpleName && !oldPkg.equals(newPkg) && !newPkg.isBlank()) {\n        String targetSimple = oldSimple.equals(newSimple) ? oldSimple : newSimple;\n        boolean usesSimple = cu.findAll(ClassOrInterfaceType.class).stream()\n                .anyMatch(t -> t.getScope().isEmpty() && t.getNameAsString().equals(targetSimple))\n                || cu.findAll(NameExpr.class).stream().anyMatch(n -> n.getNameAsString().equals(targetSimple))\n                || cu.findAll(AnnotationExpr.class).stream().anyMatch(a -> a.getNameAsString().equals(targetSimple) || a.getNameAsString().startsWith(targetSimple + \".\"));\n        if (usesSimple) {\n            boolean alreadyImported = cu.getImports().stream()\n                    .anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));\n            if (!alreadyImported) {\n                cu.addImport(newFqn);\n                changed = true;\n            }\n        }\n    }\n    if (!oldPkg.isBlank()) {\n        Pattern strFqnPattern = Pattern.compile(\"(?<![\\\\w$.])\" + Pattern.quote(oldFqn) + \"(?![\\\\w$])\");\n        for (StringLiteralExpr str : cu.findAll(StringLiteralExpr.class)) {\n            String val = str.getValue();\n            String updatedVal = strFqnPattern.matcher(val).replaceAll(Matcher.quoteReplacement(newFqn));\n            if (!updatedVal.equals(val)) {\n                str.setValue(updatedVal);\n                changed = true;\n            }\n        }\n    }\n    if (currentPkg.equals(newPkg)) {\n        changed |= cu.getImports().removeIf(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));\n    }\n    return changed;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-update-package-refs-vd",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "updatePackageReferences",
-        "signature": "(Path, ProjectWorkspace, String, String, boolean, boolean)"
-      },
-      "payload": {
-        "body": "{\n    if (oldPkg == null || oldPkg.isBlank() || newPkg == null || oldPkg.equals(newPkg)) {\n        return List.of();\n    }\n    Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);\n    List<Path> updated = new ArrayList<>();\n    Pattern strPkgPattern = Pattern.compile(\"(?<![\\\\w$.])\" + Pattern.quote(oldPkg) + \"(?=[.\\\\w$]|$)\");\n    for (Path file : javaFiles) {\n        if (!workspace.exists(file)) {\n            continue;\n        }\n        String src = workspace.readString(file);\n        boolean changed = applyCuTransform(file, src, workspace, null, cu -> {\n            boolean mod = false;\n            for (ImportDeclaration imp : cu.getImports()) {\n                if (imp.isModule()) {\n                    continue;\n                }\n                String impName = imp.getNameAsString();\n                if (imp.isAsterisk() && matchesPackage(impName, oldPkg, recursive)) {\n                    imp.setName(replacePackagePrefix(impName, oldPkg, newPkg));\n                    mod = true;\n                } else if (!imp.isAsterisk() && matchesQualifiedInPackage(impName, oldPkg, recursive)) {\n                    imp.setName(replacePackagePrefix(impName, oldPkg, newPkg));\n                    mod = true;\n                }\n            }\n            if (cu.getModule().isPresent()) {\n                ModuleDeclaration md = cu.getModule().get();\n                for (ModuleDirective d : md.getDirectives()) {\n                    if (d instanceof ModuleExportsDirective exp && matchesPackage(exp.getNameAsString(), oldPkg, recursive)) {\n                        exp.setName(ast.buildQualifiedName(replacePackagePrefix(exp.getNameAsString(), oldPkg, newPkg)));\n                        mod = true;\n                    } else if (d instanceof ModuleOpensDirective op && matchesPackage(op.getNameAsString(), oldPkg, recursive)) {\n                        op.setName(ast.buildQualifiedName(replacePackagePrefix(op.getNameAsString(), oldPkg, newPkg)));\n                        mod = true;\n                    } else if (d instanceof ModuleUsesDirective uses && matchesQualifiedInPackage(uses.getNameAsString(), oldPkg, recursive)) {\n                        uses.setName(ast.buildQualifiedName(replacePackagePrefix(uses.getNameAsString(), oldPkg, newPkg)));\n                        mod = true;\n                    } else if (d instanceof ModuleProvidesDirective prov) {\n                        if (matchesQualifiedInPackage(prov.getNameAsString(), oldPkg, recursive)) {\n                            prov.setName(ast.buildQualifiedName(replacePackagePrefix(prov.getNameAsString(), oldPkg, newPkg)));\n                            mod = true;\n                        }\n                        for (int i = 0; i < prov.getWith().size(); i++) {\n                            String impl = prov.getWith().get(i).asString();\n                            if (matchesQualifiedInPackage(impl, oldPkg, recursive)) {\n                                prov.getWith().set(i, ast.buildQualifiedName(replacePackagePrefix(impl, oldPkg, newPkg)));\n                                mod = true;\n                            }\n                        }\n                    }\n                }\n            }\n            mod |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {\n                if (orig.getScope().isPresent()) {\n                    String qName = qualifiedTypeNameWithoutArgs(orig);\n                    boolean scopeAlsoMatches = orig.getScope()\n                            .map(s -> s.getScope().isPresent() && matchesQualifiedInPackage(qualifiedTypeNameWithoutArgs(s), oldPkg, recursive))\n                            .orElse(false);\n                    if (!scopeAlsoMatches && matchesQualifiedInPackage(qName, oldPkg, recursive)) {\n                        applyQualifiedTypeReplacement(target, replacePackagePrefix(qName, oldPkg, newPkg));\n                        return true;\n                    }\n                }\n                return false;\n            });\n            for (AnnotationExpr a : cu.findAll(AnnotationExpr.class)) {\n                String an = a.getNameAsString();\n                if (matchesQualifiedInPackage(an, oldPkg, recursive)) {\n                    a.setName(replacePackagePrefix(an, oldPkg, newPkg));\n                    mod = true;\n                }\n            }\n            for (FieldAccessExpr fa : cu.findAll(FieldAccessExpr.class).stream().filter(f -> matchesPackage(f.toString(), oldPkg, recursive)).toList()) {\n                if (fa.getParentNode().isPresent()) {\n                    fa.replace(ast.parseExpression(replacePackagePrefix(fa.toString(), oldPkg, newPkg)));\n                    mod = true;\n                }\n            }\n            for (StringLiteralExpr str : cu.findAll(StringLiteralExpr.class)) {\n                String val = str.getValue();\n                String upd = strPkgPattern.matcher(val).replaceAll(Matcher.quoteReplacement(newPkg));\n                if (!upd.equals(val)) {\n                    str.setValue(upd);\n                    mod = true;\n                }\n            }\n            return mod;\n        });\n        if (changed) {\n            updated.add(file);\n        }\n    }\n    if (updateConfigs) {\n        updated.addAll(updateNonJavaReferences(projectRoot, workspace, oldPkg, newPkg, true));\n    }\n    return updated;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-update-doc-comments",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "updateDocComments",
-        "signature": "(CompilationUnit, String, String, String, String, boolean)"
-      },
-      "payload": {
-        "body": "{\n    boolean changed = false;\n    Set<Comment> visited = Collections.newSetFromMap(new IdentityHashMap<>());\n    List<Comment> comments = new ArrayList<>();\n    cu.getComment().ifPresent(comments::add);\n    comments.addAll(cu.getAllContainedComments());\n    Pattern fqnPattern = oldFqn.contains(\".\") ? Pattern.compile(\"(?<![\\\\w$.])\" + Pattern.quote(oldFqn) + \"(?![\\\\w$])\") : null;\n    Pattern tagSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple)) ? Pattern.compile(\"((?:@throws|@exception|@see)\\\\s+|\\\\{@(?:link|linkplain|value)\\\\s+#?)\" + Pattern.quote(oldSimple) + \"(?![\\\\w$])\") : null;\n    Pattern mdSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple)) ? Pattern.compile(\"(\\\\[(?:[^\\\\]]*\\\\]\\\\[)?\\\\s*)\" + Pattern.quote(oldSimple) + \"(?=(?:\\\\.[A-Z][\\\\w$]*)*(?:#[^\\\\]\\\\s]*)?\\\\s*])\") : null;\n    for (Comment comment : comments) {\n        if (!visited.add(comment)) {\n            continue;\n        }\n        if (!(comment instanceof JavadocComment || comment instanceof TraditionalJavadocComment || comment instanceof MarkdownComment)) {\n            continue;\n        }\n        String content = comment.getContent();\n        String updated = content;\n        if (fqnPattern != null) {\n            updated = fqnPattern.matcher(updated).replaceAll(Matcher.quoteReplacement(newFqn));\n        }\n        if (tagSimplePattern != null) {\n            updated = tagSimplePattern.matcher(updated).replaceAll(\"$1\" + Matcher.quoteReplacement(newSimple));\n        }\n        if (comment instanceof MarkdownComment && mdSimplePattern != null) {\n            updated = mdSimplePattern.matcher(updated).replaceAll(\"$1\" + Matcher.quoteReplacement(newSimple));\n        }\n        if (!updated.equals(content)) {\n            replaceCommentContent(comment, updated);\n            changed = true;\n        }\n    }\n    return changed;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-mod-update-member-doc-comments",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/ProjectReferenceUpdater.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdater",
-        "name": "updateMemberDocComments",
-        "signature": "(CompilationUnit, String, String)"
-      },
-      "payload": {
-        "body": "{\n    boolean changed = false;\n    Pattern refPat = Pattern.compile(\"(#)\" + Pattern.quote(oldName) + \"(?![\\\\w$])\");\n    List<Comment> comments = new ArrayList<>();\n    cu.getComment().ifPresent(comments::add);\n    comments.addAll(cu.getAllContainedComments());\n    for (Comment c : comments) {\n        if (!(c instanceof JavadocComment || c instanceof TraditionalJavadocComment || c instanceof MarkdownComment)) {\n            continue;\n        }\n        String orig = c.getContent();\n        String upd = refPat.matcher(orig).replaceAll(\"$1\" + Matcher.quoteReplacement(newName));\n        if (!upd.equals(orig)) {\n            replaceCommentContent(c, upd);\n            changed = true;\n        }\n    }\n    return changed;\n}"
-      }
-    },
-    {
-      "id": "comment-proc-import-package-decl",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
-      "payload": {
-        "importName": "com.github.javaparser.ast.PackageDeclaration"
-      }
-    },
-    {
-      "id": "comment-proc-import-lpp",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
-      "payload": {
-        "importName": "com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter"
-      }
-    },
-    {
-      "id": "comment-proc-add-format-javadoc",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
-      "target": {
-        "enclosingType": "JavaCommentProcessor"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "String",
-        "name": "formatJavadocContent",
-        "parameters": [
-          { "type": "String", "name": "text" },
-          { "type": "Node", "name": "targetNode" }
-        ],
-        "body": "{\n    String normalized = text.replace(\"\\r\\n\", \"\\n\");\n    if (normalized.startsWith(\"\\n\") || normalized.contains(\"\\n *\")) {\n        return normalized;\n    }\n    String indent = targetNode != null\n            ? targetNode.getBegin().map(pos -> \" \".repeat(Math.max(0, pos.column - 1))).orElse(\"\")\n            : \"\";\n    String[] lines = normalized.split(\"\\n\", -1);\n    StringBuilder sb = new StringBuilder(\"\\n\");\n    for (String line : lines) {\n        if (line.isEmpty()) {\n            sb.append(indent).append(\" *\\n\");\n        } else {\n            sb.append(indent).append(\" * \").append(line).append(\"\\n\");\n        }\n    }\n    sb.append(indent).append(\" \");\n    return sb.toString();\n}"
-      }
-    },
-    {
-      "id": "comment-proc-mod-build-comment",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
-      "target": {
-        "enclosingType": "JavaCommentProcessor",
-        "name": "buildComment",
-        "signature": "(Map<String, Object>)"
-      },
-      "payload": {
-        "body": "{\n    return buildComment(payload, null);\n}"
-      }
-    },
-    {
-      "id": "comment-proc-add-build-comment-with-node",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
-      "target": {
-        "enclosingType": "JavaCommentProcessor"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "Comment",
-        "name": "buildComment",
-        "parameters": [
-          { "type": "Map<String, Object>", "name": "payload" },
-          { "type": "Node", "name": "targetNode" }
-        ],
-        "body": "{\n    String text = ast.asString(payload.get(\"text\"));\n    if (text == null) {\n        throw new IllegalArgumentException(\"JAVA_COMMENT requires payload.text\");\n    }\n    String kind = ast.asString(payload.getOrDefault(\"kind\", \"JAVADOC\")).toUpperCase(Locale.ROOT);\n    return switch (kind) {\n        case \"JAVADOC\" -> new TraditionalJavadocComment(formatJavadocContent(text, targetNode));\n        case \"MARKDOWN\" -> new MarkdownComment(ast.formatMarkdownContent(text));\n        case \"LINE\" -> new LineComment(\" \" + text.replace(\"\\n\", \" \"));\n        case \"BLOCK\" -> new BlockComment(\" \" + text + \" \");\n        default -> throw new IllegalArgumentException(\"Unsupported comment kind: \" + kind);\n    };\n}"
-      }
-    },
-    {
-      "id": "comment-proc-add-apply-on-unit",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
-      "target": {
-        "enclosingType": "JavaCommentProcessor"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "modifiers": ["private"],
-        "returnType": "String",
-        "name": "applyOnUnit",
-        "parameters": [
-          { "type": "CompilationUnit", "name": "cu" },
-          { "type": "ChangeOperation", "name": "op" },
-          { "type": "TargetSpec", "name": "target" },
-          { "type": "String", "name": "scope" },
-          { "type": "Map<String, Object>", "name": "payload" }
-        ],
-        "body": "{\n    if (\"FILE_HEADER\".equals(scope)) {\n        if (op.action == ActionType.DELETE) {\n            cu.removeComment();\n        } else {\n            cu.setComment(buildComment(payload, cu));\n        }\n        return op.action + \" file header comment in \" + op.filePath;\n    }\n    if (\"PACKAGE\".equals(scope)) {\n        PackageDeclaration pd = cu.getPackageDeclaration()\n                .orElseThrow(() -> new IllegalStateException(\"No package declaration in \" + op.filePath));\n        if (op.action == ActionType.DELETE) {\n            pd.removeComment();\n        } else {\n            pd.setComment(buildComment(payload, pd));\n        }\n        return op.action + \" package comment in \" + op.filePath;\n    }\n    Node targetNode = resolveCommentTarget(cu, target, scope, payload);\n    if (op.action == ActionType.DELETE) {\n        targetNode.removeComment();\n    } else {\n        targetNode.setComment(buildComment(payload, targetNode));\n    }\n    return op.action + \" comment on \" + scope + \" in \" + op.filePath;\n}"
-      }
-    },
-    {
-      "id": "comment-proc-mod-apply-preserve-formatting",
-      "action": "MODIFY",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/main/java/ru/borisov/console/engine/JavaCommentProcessor.java",
-      "target": {
-        "enclosingType": "JavaCommentProcessor",
-        "name": "apply",
-        "signature": "(Path, ChangeOperation, ProjectWorkspace)"
-      },
-      "payload": {
-        "body": "{\n    if (!workspace.exists(file)) {\n        throw new IllegalStateException(\"Java file not found: \" + file);\n    }\n    Map<String, Object> payload = op.payload != null ? op.payload : Map.of();\n    TargetSpec target = op.target != null ? op.target : new TargetSpec();\n    String source = workspace.readString(file);\n    String scope = ast.asString(payload.getOrDefault(\"scope\", \"MEMBER\")).toUpperCase(Locale.ROOT);\n    boolean preserveFormatting = Boolean.TRUE.equals(ast.asBoolean(payload.get(\"preserveFormatting\")));\n    String fallbackWarning = null;\n    if (preserveFormatting) {\n        try {\n            CompilationUnit lppCu = ast.parseCompilationUnit(source, file.toString());\n            LexicalPreservingPrinter.setup(lppCu);\n            String summary = applyOnUnit(lppCu, op, target, scope, payload);\n            String rendered = LexicalPreservingPrinter.print(lppCu);\n            ast.parseCompilationUnit(rendered, file + \" (LPP verification)\");\n            workspace.writeString(file, rendered);\n            return summary;\n        } catch (RuntimeException ex) {\n            fallbackWarning = \" [warning: LexicalPreservingPrinter fallback to DefaultPrettyPrinter: \" + ex.getMessage() + \"]\";\n        }\n    }\n    CompilationUnit cu = ast.parseCompilationUnit(source, file.toString());\n    String summary = applyOnUnit(cu, op, target, scope, payload);\n    workspace.writeString(file, printer.print(cu));\n    return fallbackWarning == null ? summary : summary + fallbackWarning;\n}"
-      }
-    },
-    {
-      "id": "ref-updater-test-import-object-mapper",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "com.fasterxml.jackson.databind.ObjectMapper" }
-    },
-    {
-      "id": "ref-updater-test-import-javaparser",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "com.github.javaparser.JavaParser" }
-    },
-    {
-      "id": "ref-updater-test-import-parser-config",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "com.github.javaparser.ParserConfiguration" }
-    },
-    {
-      "id": "ref-updater-test-import-cu",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "com.github.javaparser.ast.CompilationUnit" }
-    },
-    {
-      "id": "ref-updater-test-import-mce",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "com.github.javaparser.ast.expr.MethodCallExpr" }
-    },
-    {
-      "id": "ref-updater-test-import-class-type",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "com.github.javaparser.ast.type.ClassOrInterfaceType" }
-    },
-    {
-      "id": "ref-updater-test-import-resolved-method",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration" }
-    },
-    {
-      "id": "ref-updater-test-import-charset",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "java.nio.charset.StandardCharsets" }
-    },
-    {
-      "id": "ref-updater-test-import-files",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "java.nio.file.Files" }
-    },
-    {
-      "id": "ref-updater-test-import-list",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": { "importName": "java.util.List" }
-    },
-    {
-      "id": "ref-updater-test-import-assert-equals",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": {
-        "importName": "org.junit.jupiter.api.Assertions.assertEquals",
-        "isStatic": true
-      }
-    },
-    {
-      "id": "ref-updater-test-import-assert-throws",
-      "action": "CREATE",
-      "targetType": "JAVA_IMPORT",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "payload": {
-        "importName": "org.junit.jupiter.api.Assertions.assertThrows",
-        "isStatic": true
-      }
-    },
-    {
-      "id": "ref-updater-test-add-workspace-solver-test",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdaterTest"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "annotations": ["@Test"],
-        "modifiers": [],
-        "returnType": "void",
-        "name": "shouldResolveStagedTypesAndIgnoreDeletedDiskTypesWithWorkspaceAwareTypeSolver",
-        "thrownExceptions": ["Exception"],
-        "body": "{\n    Path staleFile = tempRoot.resolve(\"src/main/java/com/old/Stale.java\");\n    Path baseFile = tempRoot.resolve(\"src/main/java/com/demo/Base.java\");\n    Files.createDirectories(staleFile.getParent());\n    Files.createDirectories(baseFile.getParent());\n    Files.writeString(staleFile, \"package com.old;\\npublic class Stale { public void legacy() {} }\\n\", StandardCharsets.UTF_8);\n    Files.writeString(baseFile, \"package com.demo;\\npublic class Base {}\\n\", StandardCharsets.UTF_8);\n\n    ProjectWorkspace ws = new ProjectWorkspace(false, false);\n    ws.delete(staleFile);\n    ws.writeString(baseFile, \"package com.demo;\\npublic class Base {\\n    public void ping() {}\\n}\\n\");\n    Path newHelperFile = tempRoot.resolve(\"src/main/java/com/demo/NewHelper.java\");\n    ws.writeString(newHelperFile, \"package com.demo;\\npublic class NewHelper {\\n    public static class Nested {}\\n    public int compute(int x) { return x + 1; }\\n}\\n\");\n    Path subFile = tempRoot.resolve(\"src/main/java/com/app/Sub.java\");\n    ws.writeString(subFile, \"package com.app;\\nimport com.demo.Base;\\npublic class Sub extends Base {\\n    public void call() { this.ping(); }\\n}\\n\");\n\n    JavaParser parser = SymbolSolverSupport.createParserWithSymbolSolver(tempRoot, ParserConfiguration.LanguageLevel.JAVA_21, ws);\n    try {\n        CompilationUnit subCu = SymbolSolverSupport.parseQuietly(parser, ws.readString(subFile)).orElseThrow();\n        MethodCallExpr pingCall = subCu.findFirst(MethodCallExpr.class).orElseThrow();\n        ResolvedMethodDeclaration resolved = pingCall.resolve();\n        assertEquals(\"com.demo.Base\", resolved.declaringType().getQualifiedName());\n        assertEquals(\"ping\", resolved.getName());\n\n        CompilationUnit nestedUser = SymbolSolverSupport.parseQuietly(\n                parser,\n                \"package com.app; class U { com.demo.NewHelper.Nested ref; }\").orElseThrow();\n        ClassOrInterfaceType nestedType = nestedUser.findFirst(ClassOrInterfaceType.class).orElseThrow();\n        assertEquals(\"com.demo.NewHelper.Nested\", nestedType.resolve().asReferenceType().getQualifiedName());\n\n        CompilationUnit staleUser = SymbolSolverSupport.parseQuietly(\n                parser,\n                \"package com.app; class V { com.old.Stale ref; }\").orElseThrow();\n        ClassOrInterfaceType staleType = staleUser.findFirst(ClassOrInterfaceType.class).orElseThrow();\n        assertThrows(RuntimeException.class, staleType::resolve);\n    } finally {\n        SymbolSolverSupport.clearCaches();\n    }\n\n    ProjectReferenceUpdater updater = new ProjectReferenceUpdater(\n            new AstHelper(ParserConfiguration.LanguageLevel.JAVA_21, new ObjectMapper()));\n    List<Path> updated = updater.updateMethodReferences(tempRoot, ws, \"com.demo.Base\", \"ping\", \"pong\", \"()\", null, null);\n    assertTrue(updated.contains(subFile.toAbsolutePath().normalize()));\n    assertTrue(ws.readString(subFile).contains(\"this.pong();\"));\n}"
-      }
-    },
-    {
-      "id": "ref-updater-test-add-lpp-preservation-test",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/test/java/ru/borisov/console/engine/ProjectReferenceUpdaterTest.java",
-      "target": {
-        "enclosingType": "ProjectReferenceUpdaterTest"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "annotations": ["@Test"],
-        "modifiers": [],
-        "returnType": "void",
-        "name": "shouldPreserveFormattingWithLexicalPreservingPrinterDuringRefactoring",
-        "thrownExceptions": ["Exception"],
-        "body": "{\n    Path oldBoxFile = tempRoot.resolve(\"src/main/java/com/old/OldBox.java\");\n    Path consumerFile = tempRoot.resolve(\"src/main/java/com/app/Consumer.java\");\n    Files.createDirectories(oldBoxFile.getParent());\n    Files.createDirectories(consumerFile.getParent());\n    Files.writeString(oldBoxFile, \"package com.old;\\npublic class OldBox {\\n    public int oldValue() { return 1; }\\n}\\n\", StandardCharsets.UTF_8);\n    Files.writeString(consumerFile,\n            \"package com.app;\\n\\n\" +\n            \"import com.old.OldBox;\\n\\n\" +\n            \"/**\\n\" +\n            \" * Использует {@link OldBox#oldValue}.\\n\" +\n            \" */\\n\" +\n            \"public class Consumer {\\n\" +\n            \"  private final int   keepSpacing  =  1; // keep inline\\n\" +\n            \"  private OldBox box;\\n\\n\\n\" +\n            \"  void compact(){int a=1;int b=2;}\\n\\n\" +\n            \"  public int read() {\\n\" +\n            \"    OldBox local = box;\\n\" +\n            \"    return local.oldValue();\\n\" +\n            \"  }\\n\" +\n            \"}\\n\",\n            StandardCharsets.UTF_8);\n\n    ProjectWorkspace ws = new ProjectWorkspace(false, false);\n    ProjectReferenceUpdater updater = new ProjectReferenceUpdater(\n            new AstHelper(ParserConfiguration.LanguageLevel.JAVA_21, new ObjectMapper()));\n    updater.updateMethodReferences(tempRoot, ws, \"com.old.OldBox\", \"oldValue\", \"newValue\", \"()\", null, null);\n    updater.updateReferences(tempRoot, ws, \"com.old.OldBox\", \"com.moved.NewBox\");\n\n    String updated = ws.readString(consumerFile);\n    assertTrue(updated.contains(\"import com.moved.NewBox;\"), updated);\n    assertTrue(updated.contains(\"private NewBox box;\"), updated);\n    assertTrue(updated.contains(\"NewBox local = box;\"), updated);\n    assertTrue(updated.contains(\"return local.newValue();\"), updated);\n    assertTrue(updated.contains(\"{@link NewBox#newValue}\"), updated);\n    assertTrue(updated.contains(\"private final int   keepSpacing  =  1; // keep inline\"), updated);\n    assertTrue(updated.contains(\"void compact(){int a=1;int b=2;}\"), updated);\n    assertTrue(updated.contains(\"private NewBox box;\\n\\n\\n  void compact()\"), updated);\n}"
-      }
-    },
-    {
-      "id": "comment-proc-test-add-preserve-formatting-test",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/test/java/ru/borisov/console/JavaCommentProcessorTest.java",
-      "target": {
-        "enclosingType": "JavaCommentProcessorTest"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "annotations": ["@Test"],
-        "modifiers": [],
-        "returnType": "void",
-        "name": "shouldPreserveUnrelatedFormattingWhenAddingMethodAndStatementComments",
-        "thrownExceptions": ["Exception"],
-        "body": "{\n    Path file = tempRoot.resolve(\"CustomStyle.java\");\n    Files.writeString(file,\n            \"package demo;\\n\\n\" +\n            \"public class CustomStyle {\\n\" +\n            \"  private int   weirdSpacing  =  42; // keep\\n\\n\\n\" +\n            \"  int compact(){return 1;}\\n\\n\" +\n            \"  public int work() {\\n\" +\n            \"    return 2;\\n\" +\n            \"  }\\n\" +\n            \"}\\n\",\n            StandardCharsets.UTF_8);\n\n    ProjectWorkspace ws = new ProjectWorkspace(false, false);\n\n    ChangeOperation methodDoc = new ChangeOperation();\n    methodDoc.action = ActionType.CREATE;\n    methodDoc.targetType = TargetType.JAVA_COMMENT;\n    methodDoc.filePath = \"CustomStyle.java\";\n    methodDoc.target = new TargetSpec();\n    methodDoc.target.enclosingType = \"CustomStyle\";\n    methodDoc.target.name = \"work\";\n    methodDoc.target.signature = \"()\";\n    methodDoc.payload = Map.of(\n            \"scope\", \"METHOD\",\n            \"kind\", \"JAVADOC\",\n            \"text\", \"Документация метода\",\n            \"preserveFormatting\", true\n    );\n    commentProcessor.apply(file, methodDoc, ws);\n\n    ChangeOperation stmtComment = new ChangeOperation();\n    stmtComment.action = ActionType.CREATE;\n    stmtComment.targetType = TargetType.JAVA_COMMENT;\n    stmtComment.filePath = \"CustomStyle.java\";\n    stmtComment.target = new TargetSpec();\n    stmtComment.target.enclosingType = \"CustomStyle\";\n    stmtComment.target.name = \"work\";\n    stmtComment.target.signature = \"()\";\n    stmtComment.payload = Map.of(\n            \"scope\", \"STATEMENT\",\n            \"kind\", \"LINE\",\n            \"statementMatch\", \"return 2;\",\n            \"text\", \"Результат\",\n            \"preserveFormatting\", true\n    );\n    commentProcessor.apply(file, stmtComment, ws);\n\n    String out = ws.readString(file);\n    assertTrue(out.contains(\"private int   weirdSpacing  =  42; // keep\"), out);\n    assertTrue(out.contains(\"int compact(){return 1;}\"), out);\n    assertTrue(out.contains(\"  /**\\n   * Документация метода\\n   */\\n  public int work()\"), out);\n    assertTrue(out.contains(\"// Результат\"), out);\n    assertTrue(out.contains(\"return 2;\"), out);\n    assertDoesNotThrow(() -> ast.parseCompilationUnit(out, \"CustomStyle.java\"));\n}"
-      }
-    },
-    {
-      "id": "integration-test-add-multistep-workspace-solver-and-lpp",
-      "action": "CREATE",
-      "targetType": "JAVA_METHOD",
-      "filePath": "src/test/java/ru/borisov/console/RefactoringAndPatternMatchingIntegrationTest.java",
-      "target": {
-        "enclosingType": "RefactoringAndPatternMatchingIntegrationTest"
-      },
-      "payload": {
-        "ifNotExists": true,
-        "annotations": ["@Test"],
-        "modifiers": [],
-        "returnType": "void",
-        "name": "shouldResolveStagedTypesInMultiStepPatchAndPreserveFormattingAcrossRefs",
-        "thrownExceptions": ["Exception"],
-        "body": "{\n    Path projectDir = tempRoot.resolve(\"multistep-workspace-solver\");\n    Files.createDirectories(projectDir);\n    Path runnerFile = projectDir.resolve(\"src/main/java/com/app/Runner.java\");\n    Files.createDirectories(runnerFile.getParent());\n    Files.writeString(runnerFile,\n            \"package com.app;\\n\\n\" +\n            \"import com.demo.Counter;\\n\" +\n            \"import com.demo.Decoy;\\n\\n\" +\n            \"public class Runner {\\n\" +\n            \"  private final int   gap  =  1; // keep spacing\\n\" +\n            \"  void tiny(){int z=0;}\\n\\n\" +\n            \"  public int run(Counter counter, Decoy decoy) {\\n\" +\n            \"    int value = 99;\\n\" +\n            \"    return counter.increment(2) + decoy.increment(3) + counter.value + decoy.value + value + gap;\\n\" +\n            \"  }\\n\" +\n            \"}\\n\",\n            StandardCharsets.UTF_8);\n\n    Path patch = tempRoot.resolve(\"multistep.json\");\n    Files.writeString(patch, \"\"\"\n            {\n              \"schemaVersion\": \"1.0\",\n              \"changes\": [\n                {\n                  \"id\": \"create-counter\",\n                  \"action\": \"CREATE\",\n                  \"targetType\": \"JAVA_TYPE\",\n                  \"filePath\": \"src/main/java/com/demo/Counter.java\",\n                  \"payload\": {\n                    \"kind\": \"CLASS\",\n                    \"packageName\": \"com.demo\",\n                    \"modifiers\": [\"public\"],\n                    \"name\": \"Counter\",\n                    \"members\": [\n                      { \"memberType\": \"FIELD\", \"modifiers\": [\"public\"], \"type\": \"int\", \"name\": \"value\", \"initializer\": \"10\" },\n                      { \"memberType\": \"METHOD\", \"modifiers\": [\"public\"], \"returnType\": \"int\", \"name\": \"increment\", \"parameters\": [{ \"type\": \"int\", \"name\": \"delta\" }], \"body\": \"{ return value + delta; }\" }\n                    ]\n                  }\n                },\n                {\n                  \"id\": \"create-decoy\",\n                  \"action\": \"CREATE\",\n                  \"targetType\": \"JAVA_TYPE\",\n                  \"filePath\": \"src/main/java/com/demo/Decoy.java\",\n                  \"payload\": {\n                    \"kind\": \"CLASS\",\n                    \"packageName\": \"com.demo\",\n                    \"modifiers\": [\"public\"],\n                    \"name\": \"Decoy\",\n                    \"members\": [\n                      { \"memberType\": \"FIELD\", \"modifiers\": [\"public\"], \"type\": \"int\", \"name\": \"value\", \"initializer\": \"20\" },\n                      { \"memberType\": \"METHOD\", \"modifiers\": [\"public\"], \"returnType\": \"int\", \"name\": \"increment\", \"parameters\": [{ \"type\": \"int\", \"name\": \"delta\" }], \"body\": \"{ return value + delta; }\" }\n                    ]\n                  }\n                },\n                {\n                  \"id\": \"rename-counter-method\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_METHOD\",\n                  \"filePath\": \"src/main/java/com/demo/Counter.java\",\n                  \"target\": { \"enclosingType\": \"Counter\", \"name\": \"increment\", \"signature\": \"(int)\" },\n                  \"payload\": { \"newName\": \"add\" }\n                },\n                {\n                  \"id\": \"rename-counter-field\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_FIELD\",\n                  \"filePath\": \"src/main/java/com/demo/Counter.java\",\n                  \"target\": { \"enclosingType\": \"Counter\", \"name\": \"value\" },\n                  \"payload\": { \"newName\": \"amount\" }\n                },\n                {\n                  \"id\": \"move-rename-counter\",\n                  \"action\": \"MODIFY\",\n                  \"targetType\": \"JAVA_TYPE\",\n                  \"filePath\": \"src/main/java/com/demo/Counter.java\",\n                  \"target\": { \"enclosingType\": \"Counter\" },\n                  \"payload\": { \"newName\": \"Accumulator\", \"moveToPackage\": \"com.v2\" }\n                }\n              ]\n            }\n            \"\"\", StandardCharsets.UTF_8);\n\n    new PatchExecutor(ParserConfiguration.LanguageLevel.JAVA_21).execute(projectDir, patch, false, false);\n\n    String runnerSrc = Files.readString(runnerFile, StandardCharsets.UTF_8);\n    assertTrue(runnerSrc.contains(\"import com.v2.Accumulator;\"), runnerSrc);\n    assertTrue(runnerSrc.contains(\"public int run(Accumulator counter, Decoy decoy)\"), runnerSrc);\n    assertTrue(runnerSrc.contains(\"counter.add(2)\"), runnerSrc);\n    assertTrue(runnerSrc.contains(\"counter.amount\"), runnerSrc);\n    assertTrue(runnerSrc.contains(\"decoy.increment(3)\"), \"Unrelated Decoy method must not be renamed:\\n\" + runnerSrc);\n    assertTrue(runnerSrc.contains(\"decoy.value\"), \"Unrelated Decoy field must not be renamed:\\n\" + runnerSrc);\n    assertTrue(runnerSrc.contains(\"int value = 99;\"), \"Local variable must not be renamed:\\n\" + runnerSrc);\n    assertTrue(runnerSrc.contains(\"private final int   gap  =  1; // keep spacing\"), runnerSrc);\n    assertTrue(runnerSrc.contains(\"void tiny(){int z=0;}\"), runnerSrc);\n    assertFalse(Files.exists(projectDir.resolve(\"src/main/java/com/demo/Counter.java\")));\n    assertTrue(Files.exists(projectDir.resolve(\"src/main/java/com/v2/Accumulator.java\")));\n\n    compileProject(projectDir, tempRoot.resolve(\"out-multistep\"));\n}"
-      }
+        "rawCode": "class AdvancedRefactoringIntegrationTest {\n\n    @TempDir\n    Path tempRoot;\n\n    @Test\n    void shouldRefactorOverloadsNestedTypesPatternsAndCompileWithExternalJar() throws Exception {\n        Path extJar = compileExternalJar(\n                tempRoot.resolve(\"ext-build\"),\n                \"com.ext.BaseTool\",\n                \"\"\"\n                package com.ext;\n                public class BaseTool {\n                    public String runTool() { return \"ext\"; }\n                }\n                \"\"\");\n\n        Path projectDir = tempRoot.resolve(\"adv-refactor-proj\");\n        Path serviceFile = projectDir.resolve(\"src/main/java/com/legacy/Service.java\");\n        Path errorFile = projectDir.resolve(\"src/main/java/com/legacy/LegacyError.java\");\n        Path pairFile = projectDir.resolve(\"src/main/java/com/legacy/PairToken.java\");\n        Path samePkgFile = projectDir.resolve(\"src/main/java/com/legacy/SamePkgClient.java\");\n        Path runnerFile = projectDir.resolve(\"src/main/java/com/app/ToolRunner.java\");\n        Files.createDirectories(serviceFile.getParent());\n        Files.createDirectories(runnerFile.getParent());\n\n        Files.writeString(serviceFile, \"\"\"\n                package com.legacy;\n\n                public class Service {\n                    public static class Item {\n                        private final int id;\n                        public Item(int id) { this.id = id; }\n                        public int id() { return id; }\n                    }\n\n                    public String process(int code) { return \"int:\" + code; }\n                    public String process(String label) { return \"str:\" + label; }\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        Files.writeString(errorFile, \"\"\"\n                package com.legacy;\n                public class LegacyError extends RuntimeException {\n                    public LegacyError(String msg) { super(msg); }\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        Files.writeString(pairFile, \"\"\"\n                package com.legacy;\n                public record PairToken(int x, int y) {}\n                \"\"\", StandardCharsets.UTF_8);\n\n        Files.writeString(samePkgFile, \"\"\"\n                package com.legacy;\n                public class SamePkgClient {\n                    public Service.Item make() { return new Service.Item(5); }\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        Files.writeString(runnerFile, \"\"\"\n                package com.app;\n\n                import com.ext.BaseTool;\n                import com.legacy.LegacyError;\n                import com.legacy.PairToken;\n                import com.legacy.Service;\n                import com.legacy.Service.Item;\n                import java.util.function.Function;\n                import java.util.function.IntFunction;\n\n                public class ToolRunner extends BaseTool {\n                  private final int   spaced  =  7; // keep spacing\n\n                  public String execute(Service svc, Object payload) {\n                    Item item = new Item(spaced);\n                    Service.Item qualified = new Service.Item(1);\n                    IntFunction<String> intFn = svc::process;\n                    Function<String, String> strFn = svc::process;\n                    try {\n                      if (payload instanceof PairToken p) {\n                        return svc.process(p.x()) + \"|\" + svc.process(\"ok\") + \"|\" + intFn.apply(item.id()) + \"|\" + strFn.apply(\"s\") + \"|\" + runTool() + \"|\" + qualified.id();\n                      }\n                    } catch (LegacyError err) {\n                      return \"err\";\n                    }\n                    return switch (payload) {\n                      case PairToken(int x, int y) when x > 0 -> \"pair:\" + (x + y);\n                      default -> \"none\";\n                    };\n                  }\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        PatchExecutor executor = new PatchExecutor(ParserConfiguration.LanguageLevel.JAVA_21);\n        PatchExecutor.ExecutionOptions options = new PatchExecutor.ExecutionOptions(\n                false,\n                false,\n                null,\n                60,\n                false,\n                true,\n                List.of(extJar),\n                StandardCharsets.UTF_8\n        );\n        executor.executeDetailed(\n                projectDir,\n                resourcePath(\"/patches/11-overload-nested-and-pattern-refactoring.json\"),\n                options);\n\n        assertFalse(Files.exists(serviceFile));\n        assertFalse(Files.exists(errorFile));\n        assertFalse(Files.exists(pairFile));\n        assertTrue(Files.exists(projectDir.resolve(\"src/main/java/com/v2/Engine.java\")));\n        assertTrue(Files.exists(projectDir.resolve(\"src/main/java/com/v2/DomainError.java\")));\n        assertTrue(Files.exists(projectDir.resolve(\"src/main/java/com/v2/CoordPair.java\")));\n\n        String runnerSrc = Files.readString(runnerFile, StandardCharsets.UTF_8);\n        assertTrue(runnerSrc.contains(\"import com.v2.Engine;\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"import com.v2.Engine.Entry;\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"import com.v2.DomainError;\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"import com.v2.CoordPair;\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"public String execute(Engine svc, Object payload)\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"Entry item = new Entry(spaced);\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"Engine.Entry qualified = new Engine.Entry(1);\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"IntFunction<String> intFn = svc::processCode;\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"Function<String, String> strFn = svc::process;\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"svc.processCode(p.x())\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"svc.process(\\\"ok\\\")\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"if (payload instanceof CoordPair p)\"), runnerSrc);\n        assertTrue(runnerSrc.contains(\"catch (DomainError err)\"), runnerSrc);\n        assertTrue(Pattern.compile(\"case CoordPair\\\\s*\\\\(int x, int y\\\\) when x > 0 ->\").matcher(runnerSrc).find(), runnerSrc);\n        assertTrue(runnerSrc.contains(\"private final int   spaced  =  7; // keep spacing\"), runnerSrc);\n\n        String samePkgSrc = Files.readString(samePkgFile, StandardCharsets.UTF_8);\n        assertTrue(samePkgSrc.contains(\"import com.v2.Engine;\"), samePkgSrc);\n        assertTrue(samePkgSrc.contains(\"public Engine.Entry make()\"), samePkgSrc);\n        assertTrue(samePkgSrc.contains(\"return new Engine.Entry(5);\"), samePkgSrc);\n\n        Path classesDir = tempRoot.resolve(\"out-classes\");\n        compileProject(projectDir, classesDir, extJar);\n\n        try (URLClassLoader cl = new URLClassLoader(new URL[]{classesDir.toUri().toURL(), extJar.toUri().toURL()})) {\n            Class<?> engineCls = Class.forName(\"com.v2.Engine\", true, cl);\n            Class<?> pairCls = Class.forName(\"com.v2.CoordPair\", true, cl);\n            Class<?> runnerCls = Class.forName(\"com.app.ToolRunner\", true, cl);\n\n            Object engine = engineCls.getConstructor().newInstance();\n            Object pair = pairCls.getConstructor(int.class, int.class).newInstance(4, 5);\n            Object runner = runnerCls.getConstructor().newInstance();\n\n            String res = (String) runnerCls.getMethod(\"execute\", engineCls, Object.class)\n                    .invoke(runner, engine, pair);\n            assertEquals(\"int:4|str:ok|int:7|str:s|ext|1\", res);\n            assertEquals(\"none\", runnerCls.getMethod(\"execute\", engineCls, Object.class)\n                    .invoke(runner, engine, \"other\"));\n        }\n    }\n\n    @Test\n    void shouldRenameMethodFromExternalJarSubclassViaClasspathOption() throws Exception {\n        Path extJar = compileExternalJar(\n                tempRoot.resolve(\"ext-method-build\"),\n                \"com.ext.RemoteApi\",\n                \"\"\"\n                package com.ext;\n                public class RemoteApi {\n                    public String fetch() { return \"remote\"; }\n                }\n                \"\"\");\n\n        Path projectDir = tempRoot.resolve(\"ext-method-proj\");\n        Path implFile = projectDir.resolve(\"src/main/java/com/app/ApiClient.java\");\n        Path otherFile = projectDir.resolve(\"src/main/java/com/app/LocalApi.java\");\n        Files.createDirectories(implFile.getParent());\n\n        Files.writeString(implFile, \"\"\"\n                package com.app;\n                import com.ext.RemoteApi;\n                public class ApiClient extends RemoteApi {\n                    public String call() { return fetch(); }\n                }\n                \"\"\", StandardCharsets.UTF_8);\n        Files.writeString(otherFile, \"\"\"\n                package com.app;\n                public class LocalApi {\n                    public String fetch() { return \"local\"; }\n                    public String call() { return fetch(); }\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        // Проверяем резолв RemoteApi из внешнего JAR через SymbolSolverSupport + ProjectReferenceUpdater\n        var updater = new ru.borisov.console.engine.ProjectReferenceUpdater(\n                new ru.borisov.console.engine.AstHelper(ParserConfiguration.LanguageLevel.JAVA_21, new com.fasterxml.jackson.databind.ObjectMapper()));\n        var ws = new ru.borisov.console.engine.ProjectWorkspace(false, false);\n        updater.updateMethodReferences(\n                projectDir, ws, \"com.ext.RemoteApi\", \"fetch\", \"pull\", \"()\", null, null, true, List.of(extJar));\n        ws.commit();\n\n        assertTrue(Files.readString(implFile, StandardCharsets.UTF_8).contains(\"return pull();\"));\n        assertTrue(Files.readString(otherFile, StandardCharsets.UTF_8).contains(\"return fetch();\"));\n    }\n\n    private Path compileExternalJar(Path workDir, String fqn, String source) throws IOException {\n        Path srcDir = workDir.resolve(\"src\");\n        Path outDir = workDir.resolve(\"classes\");\n        Path javaFile = srcDir.resolve(fqn.replace('.', '/') + \".java\");\n        Files.createDirectories(javaFile.getParent());\n        Files.createDirectories(outDir);\n        Files.writeString(javaFile, source, StandardCharsets.UTF_8);\n\n        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();\n        assertNotNull(compiler);\n        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();\n        try (StandardJavaFileManager fm = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {\n            Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromPaths(List.of(javaFile));\n            boolean ok = Boolean.TRUE.equals(compiler.getTask(\n                    null, fm, diagnostics, List.of(\"-d\", outDir.toString(), \"--release\", \"21\"), null, units).call());\n            assertTrue(ok, () -> diagnostics.getDiagnostics().toString());\n        }\n\n        Path jarPath = workDir.resolve(\"external.jar\");\n        String relClass = fqn.replace('.', '/') + \".class\";\n        try (JarOutputStream jos = new JarOutputStream(Files.newOutputStream(jarPath))) {\n            jos.putNextEntry(new JarEntry(relClass));\n            jos.write(Files.readAllBytes(outDir.resolve(relClass)));\n            jos.closeEntry();
+      }\n        return jarPath;\n    }\n\n    private void compileProject(Path projectRoot, Path classesOutDir, Path extraJar) throws IOException {\n        Files.createDirectories(classesOutDir);\n        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();\n        assertNotNull(compiler);\n        List<Path> javaFiles;\n        try (Stream<Path> walk = Files.walk(projectRoot)) {\n            javaFiles = walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(\".java\")).toList();\n        }\n        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();\n        try (StandardJavaFileManager fm = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {\n            Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromPaths(javaFiles);\n            List<String> opts = List.of(\"-d\", classesOutDir.toString(), \"-cp\", extraJar.toString(), \"--release\", \"21\");\n            boolean ok = Boolean.TRUE.equals(compiler.getTask(null, fm, diagnostics, opts, null, units).call());\n            assertTrue(ok, () -> diagnostics.getDiagnostics().toString());\n        }\n    }\n\n    private Path resourcePath(String resource) throws URISyntaxException {\n        URL url = Objects.requireNonNull(getClass().getResource(resource), \"Missing resource: \" + resource);\n        return Path.of(url.toURI());\n    }\n}"
+    }
+    },
+    {
+    "id": "create-cli-workspace-reliability-integration-test",
+    "action": "CREATE",
+    "targetType": "JAVA_TYPE",
+    "filePath": "src/test/java/ru/borisov/console/CliAndWorkspaceReliabilityIntegrationTest.java",
+    "payload": {
+    "overwrite": true,
+    "packageName": "ru.borisov.console",
+    "imports": [
+    "com.fasterxml.jackson.databind.JsonNode",
+    "com.fasterxml.jackson.databind.ObjectMapper",
+    "com.github.javaparser.ParserConfiguration",
+    "org.junit.jupiter.api.AfterEach",
+    "org.junit.jupiter.api.BeforeEach",
+    "org.junit.jupiter.api.Test",
+    "org.junit.jupiter.api.io.TempDir",
+    "ru.borisov.console.engine.PatchExecutor",
+    "javax.tools.DiagnosticCollector",
+    "javax.tools.JavaCompiler",
+    "javax.tools.JavaFileObject",
+    "javax.tools.StandardJavaFileManager",
+    "javax.tools.ToolProvider",
+    "java.io.ByteArrayOutputStream",
+    "java.io.IOException",
+    "java.io.PrintStream",
+    "java.net.URISyntaxException",
+    "java.net.URL",
+    "java.nio.charset.StandardCharsets",
+    "java.nio.file.Files",
+    "java.nio.file.Path",
+    "java.util.List",
+    "java.util.Locale",
+    "java.util.Objects",
+    "java.util.stream.Stream",
+    "static org.junit.jupiter.api.Assertions.*"
+    ],
+    "rawCode": "class CliAndWorkspaceReliabilityIntegrationTest {\n\n    @TempDir\n    Path tempRoot;\n\n    private PrintStream originalOut;\n    private PrintStream originalErr;\n    private ByteArrayOutputStream outBuf;\n    private ByteArrayOutputStream errBuf;\n    private final ObjectMapper mapper = new ObjectMapper();\n\n    @BeforeEach\n    void captureStreams() {\n        originalOut = System.out;\n        originalErr = System.err;\n        outBuf = new ByteArrayOutputStream();\n        errBuf = new ByteArrayOutputStream();\n        System.setOut(new PrintStream(outBuf, true, StandardCharsets.UTF_8));\n        System.setErr(new PrintStream(errBuf, true, StandardCharsets.UTF_8));\n    }\n\n    @AfterEach\n    void restoreStreams() {\n        System.setOut(originalOut);\n        System.setErr(originalErr);\n    }\n\n    @Test\n    void shouldApplyGlobalPreserveFormattingAndLocalOverrideFromJsonPatch() throws Exception {\n        Path projectDir = tempRoot.resolve(\"global-preserve-proj\");\n        Path formattedFile = projectDir.resolve(\"src/main/java/com/style/FormattedService.java\");\n        Path reformattedFile = projectDir.resolve(\"src/main/java/com/style/Reformatted.java\");\n        Path moduleFile = projectDir.resolve(\"src/main/java/module-info.java\");\n        Files.createDirectories(formattedFile.getParent());\n\n        Files.writeString(formattedFile, \"\"\"\n                package com.style;\n\n                public class FormattedService {\n                  private final int   keepGap  =  1; // keep spacing\n                  void tiny(){int z=0;}\n\n                  public int compute(int value) {\n                    return value + keepGap;\n                  }\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        Files.writeString(reformattedFile, \"\"\"\n                package com.style;\n                public class Reformatted {\n                    private int   messy  =  1;\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        Files.writeString(moduleFile, \"\"\"\n                // keep header comment\n                module com.style.app {\n                  exports com.style;\n                }\n                \"\"\", StandardCharsets.UTF_8);\n\n        PatchExecutor executor = new PatchExecutor(ParserConfiguration.LanguageLevel.JAVA_21);\n        executor.execute(projectDir, resourcePath(\"/patches/10-global-preserve-formatting.json\"), false, false);\n\n        String formattedOut = Files.readString(formattedFile, StandardCharsets.UTF_8);\n        assertTrue(formattedOut.contains(\"private final int   keepGap  =  1; // keep spacing\"), formattedOut);\n        assertTrue(formattedOut.contains(\"void tiny(){int z=0;}\"), formattedOut);\n        assertTrue(formattedOut.contains(\"private final int bonus = 5;\"), formattedOut);\n        assertTrue(formattedOut.contains(\"Computes result.\"), formattedOut);\n        assertTrue(formattedOut.contains(\"value += bonus;\"), formattedOut);\n\n        String moduleOut = Files.readString(moduleFile, StandardCharsets.UTF_8);\n        assertTrue(moduleOut.contains(\"// keep header comment\"), moduleOut);\n        assertTrue(moduleOut.contains(\"requires java.logging;\"), moduleOut);\n\n        String reformattedOut = Files.readString(reformattedFile, StandardCharsets.UTF_8);\n        assertTrue(reformattedOut.contains(\"    private int messy = 1;\"), reformattedOut);\n        assertTrue(reformattedOut.contains(\"    private int added = 2;\"), reformattedOut);\n\n        compileProject(projectDir, tempRoot.resolve(\"out-global-preserve\"));\n    }\n\n    @Test\n    void shouldPreserveUtf8BomAndCrlfAndRollbackOnVerifyTimeoutAndEmitJsonReport() throws Exception {\n        Path projectDir = tempRoot.resolve(\"bom-verify-proj\");\n        Path javaFile = projectDir.resolve(\"src/main/java/com/bom/BomBean.java\");\n        Path propsFile = projectDir.resolve(\"src/main/resources/app.properties\");\n        Path readmeFile = projectDir.resolve(\"README.txt\");\n        Files.createDirectories(javaFile.getParent());\n        Files.createDirectories(propsFile.getParent());\n\n        byte[] origJavaBytes = withUtf8Bom(\"package com.bom;\\r\\npublic class BomBean {\\r\\n  private int   gap  =  1;\\r\\n}\\r\\n\");\n        byte[] origPropsBytes = withUtf8Bom(\"# comment\\r\\napp.status=init\\r\\n\");\n        byte[] origReadmeBytes = withUtf8Bom(\"Bom readme\\n\");\n\n        Files.write(javaFile, origJavaBytes);\n        Files.write(propsFile, origPropsBytes);\n        Files.write(readmeFile, origReadmeBytes);\n\n        Path patch12 = resourcePath(\"/patches/12-bom-encoding-and-verify-workflow.json\");\n        boolean isWindows = System.getProperty(\"os.name\").toLowerCase(Locale.ROOT).contains(\"win\");\n        String sleepCmd = isWindows ? \"ping -n 6 127.0.0.1 > nul\" : \"sleep 5\";\n\n        // 1. Таймаут --verify-cmd должен откатить все файлы побайтно (с BOM и CRLF)\n        int timeoutExit = Main.run(new String[]{\n                \"-p\", projectDir.toString(),\n                \"-f\", patch12.toString(),\n                \"--verify-cmd\", sleepCmd,\n                \"--verify-timeout\", \"1\",\n                \"--json\"\n        });\n        assertEquals(2, timeoutExit);\n        JsonNode errJson = mapper.readTree(outBuf.toString(StandardCharsets.UTF_8));\n        assertFalse(errJson.path(\"success\").asBoolean());\n        assertTrue(errJson.path(\"error\").asText().contains(\"timed out after 1s\"), errJson.toString());\n\n        assertArrayEquals(origJavaBytes, Files.readAllBytes(javaFile));\n        assertArrayEquals(origPropsBytes, Files.readAllBytes(propsFile));\n        assertArrayEquals(origReadmeBytes, Files.readAllBytes(readmeFile));\n\n        // 2. Успешное применение с --verify-cmd и --json отчётом\n        outBuf.reset();\n        int okExit = Main.run(new String[]{\n                \"-p\", projectDir.toString(),\n                \"-f\", patch12.toString(),\n                \"--verify-cmd\", \"java -version\",\n                \"--verify-timeout\", \"30\",\n                \"--json\"\n        });\n        assertEquals(0, okExit);\n        JsonNode okJson = mapper.readTree(outBuf.toString(StandardCharsets.UTF_8));\n        assertTrue(okJson.path(\"success\").asBoolean());\n        assertFalse(okJson.path(\"dryRun\").asBoolean());\n        assertEquals(3, okJson.path(\"operations\").size());\n        assertEquals(3, okJson.path(\"changedFiles\").size());\n        assertEquals(0, okJson.path(\"verification\").path(\"exitCode\").asInt());\n        assertFalse(okJson.path(\"verification\").path(\"timedOut\").asBoolean());\n\n        byte[] newJavaBytes = Files.readAllBytes(javaFile);\n        assertHasUtf8Bom(newJavaBytes);\n        String javaText = new String(newJavaBytes, 3, newJavaBytes.length - 3, StandardCharsets.UTF_8);\n        assertTrue(javaText.contains(\"\\r\\n\"), \"CRLF must be preserved\");\n        assertTrue(javaText.contains(\"private int   gap  =  1;\"), javaText);\n        assertTrue(javaText.contains(\"private final String tag = \\\"ok\\\";\"), javaText);\n\n        byte[] newPropsBytes = Files.readAllBytes(propsFile);\n        assertHasUtf8Bom(newPropsBytes);\n        String propsText = new String(newPropsBytes, 3, newPropsBytes.length - 3, StandardCharsets.UTF_8);\n        assertTrue(propsText.contains(\"# comment\\r\\n\"), propsText);\n        assertTrue(propsText.contains(\"app.status=ready\\r\\n\"), propsText);\n\n        byte[] newReadmeBytes = Files.readAllBytes(readmeFile);\n        assertHasUtf8Bom(newReadmeBytes);\n        String readmeText = new String(newReadmeBytes, 3, newReadmeBytes.length - 3, StandardCharsets.UTF_8);\n        assertEquals(\"Bom readme\\nverified\\n\", readmeText);\n    }\n\n    private static byte[] withUtf8Bom(String text) {\n        byte[] body = text.getBytes(StandardCharsets.UTF_8);\n        byte[] out = new byte[3 + body.length];\n        out[0] = (byte) 0xEF;\n        out[1] = (byte) 0xBB;\n        out[2] = (byte) 0xBF;\n        System.arraycopy(body, 0, out, 3, body.length);\n        return out;\n    }\n\n    private static void assertHasUtf8Bom(byte[] bytes) {\n        assertTrue(bytes.length >= 3);\n        assertEquals((byte) 0xEF, bytes[0]);\n        assertEquals((byte) 0xBB, bytes[1]);\n        assertEquals((byte) 0xBF, bytes[2]);\n    }\n\n    private void compileProject(Path projectRoot, Path classesOutDir) throws IOException {\n        Files.createDirectories(classesOutDir);\n        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();\n        assertNotNull(compiler);\n        List<Path> javaFiles;\n        try (Stream<Path> walk = Files.walk(projectRoot)) {\n            javaFiles = walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(\".java\")).toList();\n        }\n        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();\n        try (StandardJavaFileManager fm = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {\n            Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromPaths(javaFiles);\n            boolean ok = Boolean.TRUE.equals(compiler.getTask(\n                    null, fm, diagnostics, List.of(\"-d\", classesOutDir.toString(), \"--release\", \"21\"), null, units).call());\n            assertTrue(ok, () -> diagnostics.getDiagnostics().toString());\n        }\n    }\n\n    private Path resourcePath(String resource) throws URISyntaxException {\n        URL url = Objects.requireNonNull(getClass().getResource(resource), \"Missing resource: \" + resource);\n        return Path.of(url.toURI());\n    }\n}"
+    }
     }
   ]
 }

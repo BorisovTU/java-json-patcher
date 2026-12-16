@@ -1,6 +1,7 @@
 package ru.borisov.console.engine;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,7 +12,6 @@ import java.util.stream.Stream;
 public class ProjectWorkspace {
 
     public enum ChangeKind {
-
         CREATE, MODIFY, DELETE
     }
 
@@ -24,29 +24,37 @@ public class ProjectWorkspace {
     record BackupAction(Path path, boolean existedBefore, byte[] originalBytes) {
     }
 
-    private final boolean dryRun;
+    private record FileFormat(Charset charset, boolean hasBom, String lineEnding) {
+    }
 
+    private record DecodedText(String text, FileFormat format) {
+    }
+
+    private static final byte[] UTF8_BOM = new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+    private static final byte[] UTF16_BE_BOM = new byte[]{(byte) 0xFE, (byte) 0xFF};
+    private static final byte[] UTF16_LE_BOM = new byte[]{(byte) 0xFF, (byte) 0xFE};
+
+    private final boolean dryRun;
     private final boolean backup;
+    private final Charset defaultCharset;
 
     private final Map<Path, Optional<String>> stagingOverlay = new LinkedHashMap<>();
-
     private final Set<Path> dirsToCreate = new LinkedHashSet<>();
-
-    private final Map<Path, String> lineEndings = new HashMap<>();
-
+    private final Map<Path, FileFormat> fileFormats = new HashMap<>();
     private final List<UndoAction> undoLog = new ArrayList<>();
-
     private final List<Path> createdDirsLog = new ArrayList<>();
-
     private Path projectRoot;
-
     private final List<BackupAction> backupLog = new ArrayList<>();
-
     private final List<Path> deletedDirsLog = new ArrayList<>();
 
     public ProjectWorkspace(boolean dryRun, boolean backup) {
+        this(dryRun, backup, StandardCharsets.UTF_8);
+    }
+
+    public ProjectWorkspace(boolean dryRun, boolean backup, Charset defaultCharset) {
         this.dryRun = dryRun;
         this.backup = backup;
+        this.defaultCharset = defaultCharset != null ? defaultCharset : StandardCharsets.UTF_8;
     }
 
     public boolean exists(Path path) {
@@ -60,11 +68,12 @@ public class ProjectWorkspace {
     public String readString(Path path) throws IOException {
         Path norm = normalize(path);
         if (stagingOverlay.containsKey(norm)) {
-            return stagingOverlay.get(norm).orElseThrow(() -> new IllegalStateException("File was deleted in workspace: " + path));
+            return stagingOverlay.get(norm)
+                    .orElseThrow(() -> new IllegalStateException("File was deleted in workspace: " + path));
         }
-        String raw = Files.readString(norm, StandardCharsets.UTF_8);
-        lineEndings.putIfAbsent(norm, raw.contains("\r\n") ? "\r\n" : "\n");
-        return raw.replace("\r\n", "\n");
+        DecodedText decoded = decodeBytes(Files.readAllBytes(norm));
+        fileFormats.putIfAbsent(norm, decoded.format());
+        return decoded.text().replace("\r\n", "\n");
     }
 
     public void writeString(Path path, String content) {
@@ -76,8 +85,8 @@ public class ProjectWorkspace {
         Path normFrom = normalize(from);
         Path normTo = normalize(to);
         if (!normFrom.equals(normTo)) {
-            if (lineEndings.containsKey(normFrom)) {
-                lineEndings.putIfAbsent(normTo, lineEndings.get(normFrom));
+            if (fileFormats.containsKey(normFrom)) {
+                fileFormats.putIfAbsent(normTo, fileFormats.get(normFrom));
             }
             stagingOverlay.put(normFrom, Optional.empty());
         }
@@ -99,7 +108,9 @@ public class ProjectWorkspace {
             Path path = entry.getKey();
             Optional<String> afterOpt = entry.getValue();
             boolean existed = Files.exists(path);
-            String before = existed ? Files.readString(path, StandardCharsets.UTF_8).replace("\r\n", "\n") : null;
+            String before = existed
+                    ? decodeBytes(Files.readAllBytes(path)).text().replace("\r\n", "\n")
+                    : null;
             if (afterOpt.isPresent()) {
                 String after = afterOpt.get().replace("\r\n", "\n");
                 if (!existed) {
@@ -128,6 +139,7 @@ public class ProjectWorkspace {
                 boolean existed = Files.exists(target);
                 byte[] originalBytes = existed ? Files.readAllBytes(target) : null;
                 undoLog.add(new UndoAction(target, existed, originalBytes));
+
                 if (existed && backup) {
                     Path bakPath = Path.of(target + ".bak");
                     boolean bakExisted = Files.exists(bakPath);
@@ -135,13 +147,25 @@ public class ProjectWorkspace {
                     backupLog.add(new BackupAction(bakPath, bakExisted, bakOriginal));
                     Files.copy(target, bakPath, StandardCopyOption.REPLACE_EXISTING);
                 }
+
                 if (contentOpt.isPresent()) {
                     if (target.getParent() != null) {
                         ensureDirectoriesWithUndo(target.getParent());
                     }
-                    String eol = lineEndings.getOrDefault(target, "\n");
-                    String out = "\r\n".equals(eol) ? contentOpt.get().replace("\r\n", "\n").replace("\n", "\r\n") : contentOpt.get();
-                    Files.writeString(target, out, StandardCharsets.UTF_8);
+                    FileFormat fmt = fileFormats.getOrDefault(target, new FileFormat(defaultCharset, false, "\n"));
+                    String out = "\r\n".equals(fmt.lineEnding())
+                            ? contentOpt.get().replace("\r\n", "\n").replace("\n", "\r\n")
+                            : contentOpt.get();
+                    byte[] encoded = out.getBytes(fmt.charset());
+                    if (fmt.hasBom()) {
+                        byte[] bom = bomBytesFor(fmt.charset());
+                        byte[] withBom = new byte[bom.length + encoded.length];
+                        System.arraycopy(bom, 0, withBom, 0, bom.length);
+                        System.arraycopy(encoded, 0, withBom, bom.length, encoded.length);
+                        Files.write(target, withBom);
+                    } else {
+                        Files.write(target, encoded);
+                    }
                 } else if (existed) {
                     Files.delete(target);
                     pruneEmptyDirectories(target.getParent());
@@ -161,6 +185,7 @@ public class ProjectWorkspace {
             }
         }
         deletedDirsLog.clear();
+
         for (int i = undoLog.size() - 1; i >= 0; i--) {
             UndoAction action = undoLog.get(i);
             try {
@@ -176,6 +201,7 @@ public class ProjectWorkspace {
             }
         }
         undoLog.clear();
+
         for (int i = backupLog.size() - 1; i >= 0; i--) {
             BackupAction bak = backupLog.get(i);
             try {
@@ -191,6 +217,7 @@ public class ProjectWorkspace {
             }
         }
         backupLog.clear();
+
         for (int i = createdDirsLog.size() - 1; i >= 0; i--) {
             Path dir = createdDirsLog.get(i);
             try {
@@ -207,6 +234,50 @@ public class ProjectWorkspace {
 
     public Set<Path> getOverlayPaths() {
         return Collections.unmodifiableSet(stagingOverlay.keySet());
+    }
+
+    private DecodedText decodeBytes(byte[] rawBytes) {
+        Charset charset = defaultCharset;
+        boolean hasBom = false;
+        int offset = 0;
+
+        if (rawBytes.length >= 3
+                && rawBytes[0] == UTF8_BOM[0]
+                && rawBytes[1] == UTF8_BOM[1]
+                && rawBytes[2] == UTF8_BOM[2]) {
+            charset = StandardCharsets.UTF_8;
+            hasBom = true;
+            offset = 3;
+        } else if (rawBytes.length >= 2
+                && rawBytes[0] == UTF16_BE_BOM[0]
+                && rawBytes[1] == UTF16_BE_BOM[1]) {
+            charset = StandardCharsets.UTF_16BE;
+            hasBom = true;
+            offset = 2;
+        } else if (rawBytes.length >= 2
+                && rawBytes[0] == UTF16_LE_BOM[0]
+                && rawBytes[1] == UTF16_LE_BOM[1]) {
+            charset = StandardCharsets.UTF_16LE;
+            hasBom = true;
+            offset = 2;
+        }
+
+        String text = new String(rawBytes, offset, rawBytes.length - offset, charset);
+        String lineEnding = text.contains("\r\n") ? "\r\n" : "\n";
+        return new DecodedText(text, new FileFormat(charset, hasBom, lineEnding));
+    }
+
+    private byte[] bomBytesFor(Charset charset) {
+        if (StandardCharsets.UTF_8.equals(charset)) {
+            return UTF8_BOM;
+        }
+        if (StandardCharsets.UTF_16BE.equals(charset)) {
+            return UTF16_BE_BOM;
+        }
+        if (StandardCharsets.UTF_16LE.equals(charset)) {
+            return UTF16_LE_BOM;
+        }
+        return new byte[0];
     }
 
     private void ensureDirectoriesWithUndo(Path dir) throws IOException {
@@ -246,7 +317,18 @@ public class ProjectWorkspace {
 
     private boolean isStopDirectory(Path dir) {
         String norm = dir.toString().replace('\\', '/');
-        List<String> protectedRoots = List.of("/src/main/java", "/src/test/java", "/src/main/kotlin", "/src/test/kotlin", "/src/main/resources", "/src/test/resources", "/src/main", "/src/test", "/src", "/java");
+        List<String> protectedRoots = List.of(
+                "/src/main/java",
+                "/src/test/java",
+                "/src/main/kotlin",
+                "/src/test/kotlin",
+                "/src/main/resources",
+                "/src/test/resources",
+                "/src/main",
+                "/src/test",
+                "/src",
+                "/java"
+        );
         for (String suffix : protectedRoots) {
             if (norm.endsWith(suffix)) {
                 return true;
@@ -259,7 +341,13 @@ public class ProjectWorkspace {
     }
 
     private boolean isInsideSourceRoot(String norm) {
-        for (String marker : List.of("/src/main/java/", "/src/test/java/", "/src/main/resources/", "/src/test/resources/", "/src/main/kotlin/", "/src/test/kotlin/")) {
+        for (String marker : List.of(
+                "/src/main/java/",
+                "/src/test/java/",
+                "/src/main/resources/",
+                "/src/test/resources/",
+                "/src/main/kotlin/",
+                "/src/test/kotlin/")) {
             if (norm.contains(marker)) {
                 return true;
             }

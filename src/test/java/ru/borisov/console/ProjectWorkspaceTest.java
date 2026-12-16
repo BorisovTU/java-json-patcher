@@ -127,4 +127,74 @@ class ProjectWorkspaceTest {
         assertTrue(joined.contains("+++ b/new.txt"));
         assertTrue(joined.contains("+hello"));
     }
+
+    @Test
+    void shouldPreserveUtf8BomAcrossWriteMoveDiffAndRollback() throws Exception {
+        Path bomFile = tempRoot.resolve("BomSample.java");
+        byte[] bodyBytes = "package demo;\r\npublic class BomSample {}\r\n".getBytes(StandardCharsets.UTF_8);
+        byte[] withBom = new byte[3 + bodyBytes.length];
+        withBom[0] = (byte) 0xEF;
+        withBom[1] = (byte) 0xBB;
+        withBom[2] = (byte) 0xBF;
+        System.arraycopy(bodyBytes, 0, withBom, 3, bodyBytes.length);
+        Files.write(bomFile, withBom);
+
+        ProjectWorkspace ws = new ProjectWorkspace(false, false);
+        String read = ws.readString(bomFile);
+        assertFalse(read.startsWith("\uFEFF"), "BOM must be stripped when reading into processors");
+        assertEquals("package demo;\npublic class BomSample {}\n", read);
+
+        Path movedFile = tempRoot.resolve("moved/BomMoved.java");
+        ws.move(bomFile, movedFile, read.replace("BomSample", "BomMoved"));
+
+        List<FileChange> changes = ws.collectChanges();
+        assertEquals(2, changes.size());
+        assertFalse(changes.get(0).before().startsWith("\uFEFF"));
+
+        ws.commit();
+        assertFalse(Files.exists(bomFile));
+        byte[] movedBytes = Files.readAllBytes(movedFile);
+        assertTrue(movedBytes.length > 3);
+        assertEquals((byte) 0xEF, movedBytes[0]);
+        assertEquals((byte) 0xBB, movedBytes[1]);
+        assertEquals((byte) 0xBF, movedBytes[2]);
+        assertEquals(
+                "package demo;\r\npublic class BomMoved {}\r\n",
+                new String(movedBytes, 3, movedBytes.length - 3, StandardCharsets.UTF_8));
+
+        ws.rollback();
+        assertTrue(Files.exists(bomFile));
+        assertArrayEquals(withBom, Files.readAllBytes(bomFile));
+    }
+
+    @Test
+    void shouldPreserveCustomDefaultCharsetAndUtf16LeBom() throws Exception {
+        Path latinFile = tempRoot.resolve("latin.txt");
+        Files.write(latinFile, "café\n".getBytes(StandardCharsets.ISO_8859_1));
+
+        ProjectWorkspace latinWs = new ProjectWorkspace(false, false, StandardCharsets.ISO_8859_1);
+        String latinContent = latinWs.readString(latinFile);
+        assertEquals("café\n", latinContent);
+        latinWs.writeString(latinFile, "café crème\n");
+        latinWs.commit();
+        assertArrayEquals("café crème\n".getBytes(StandardCharsets.ISO_8859_1), Files.readAllBytes(latinFile));
+
+        Path utf16File = tempRoot.resolve("utf16le.txt");
+        byte[] textBytes = "key=val\n".getBytes(StandardCharsets.UTF_16LE);
+        byte[] utf16WithBom = new byte[2 + textBytes.length];
+        utf16WithBom[0] = (byte) 0xFF;
+        utf16WithBom[1] = (byte) 0xFE;
+        System.arraycopy(textBytes, 0, utf16WithBom, 2, textBytes.length);
+        Files.write(utf16File, utf16WithBom);
+
+        ProjectWorkspace utf16Ws = new ProjectWorkspace(false, false);
+        assertEquals("key=val\n", utf16Ws.readString(utf16File));
+        utf16Ws.writeString(utf16File, "key=updated\n");
+        utf16Ws.commit();
+
+        byte[] written = Files.readAllBytes(utf16File);
+        assertEquals((byte) 0xFF, written[0]);
+        assertEquals((byte) 0xFE, written[1]);
+        assertEquals("key=updated\n", new String(written, 2, written.length - 2, StandardCharsets.UTF_16LE));
+    }
 }

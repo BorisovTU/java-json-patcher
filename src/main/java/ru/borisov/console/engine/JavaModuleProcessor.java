@@ -3,11 +3,7 @@ package ru.borisov.console.engine;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.modules.*;
-import com.github.javaparser.printer.DefaultPrettyPrinter;
-import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
-import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
-import com.github.javaparser.printer.configuration.Indentation;
-import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
+import ru.borisov.console.engine.JavaFormattingSupport.TransformResult;
 import ru.borisov.console.model.PatchModels.*;
 
 import java.io.IOException;
@@ -17,18 +13,24 @@ import java.util.*;
 public class JavaModuleProcessor {
 
     private final AstHelper ast;
-    private final DefaultPrettyPrinter printer;
+    private final JavaFormattingSupport formattingSupport;
 
     public JavaModuleProcessor(AstHelper ast) {
+        this(ast, new JavaFormattingSupport(ast));
+    }
+
+    public JavaModuleProcessor(AstHelper ast, JavaFormattingSupport formattingSupport) {
         this.ast = ast;
-        DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
-        cfg.addOption(new DefaultConfigurationOption(
-                DefaultPrinterConfiguration.ConfigOption.INDENTATION,
-                new Indentation(Indentation.IndentType.SPACES, 4)));
-        this.printer = new DefaultPrettyPrinter(cfg);
+        this.formattingSupport = formattingSupport;
     }
 
     public String apply(Path targetFile, ChangeOperation op, ProjectWorkspace workspace) throws IOException {
+        return apply(targetFile, op, workspace, false);
+    }
+
+    public String apply(
+            Path targetFile, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
+            throws IOException {
         Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
         boolean markdownJavadoc = Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc")));
 
@@ -62,7 +64,7 @@ public class JavaModuleProcessor {
                     addDirectiveIfAbsent(md, parseDirective(rawDir));
                 }
 
-                workspace.writeString(targetFile, printer.print(cu));
+                workspace.writeString(targetFile, formattingSupport.print(cu));
                 yield "CREATED Java module " + name + ": " + op.filePath;
             }
             case MODIFY -> {
@@ -70,29 +72,20 @@ public class JavaModuleProcessor {
                     throw new IllegalStateException("Module file not found: " + targetFile);
                 }
                 String source = workspace.readString(targetFile);
-                boolean preserveFormatting = Boolean.TRUE.equals(ast.asBoolean(payload.get("preserveFormatting")));
-                String fallbackWarning = null;
+                boolean preserveFormatting = payload.containsKey("preserveFormatting")
+                        ? Boolean.TRUE.equals(ast.asBoolean(payload.get("preserveFormatting")))
+                        : defaultPreserveFormatting;
 
-                if (preserveFormatting) {
-                    try {
-                        CompilationUnit lppCu = ast.parseCompilationUnit(source, op.filePath);
-                        LexicalPreservingPrinter.setup(lppCu);
-                        String modName = modifyModuleUnit(lppCu, op.filePath, payload, markdownJavadoc);
-                        String rendered = LexicalPreservingPrinter.print(lppCu);
-                        ast.parseCompilationUnit(rendered, op.filePath + " (LPP verification)");
-                        workspace.writeString(targetFile, rendered);
-                        yield "MODIFIED Java module " + modName + ": " + op.filePath;
-                    } catch (RuntimeException ex) {
-                        fallbackWarning = " [warning: LexicalPreservingPrinter fallback to DefaultPrettyPrinter: "
-                                + ex.getMessage() + "]";
-                    }
-                }
+                TransformResult<String> result = formattingSupport.transform(
+                        op.filePath,
+                        () -> ast.parseCompilationUnit(source, op.filePath),
+                        preserveFormatting,
+                        cu -> modifyModuleUnit(cu, op.filePath, payload, markdownJavadoc)
+                );
 
-                CompilationUnit cu = ast.parseCompilationUnit(source, op.filePath);
-                String modName = modifyModuleUnit(cu, op.filePath, payload, markdownJavadoc);
-                workspace.writeString(targetFile, printer.print(cu));
-                String msg = "MODIFIED Java module " + modName + ": " + op.filePath;
-                yield fallbackWarning == null ? msg : msg + fallbackWarning;
+                workspace.writeString(targetFile, result.rendered());
+                String msg = "MODIFIED Java module " + result.result() + ": " + op.filePath;
+                yield result.fallbackWarning() == null ? msg : msg + result.fallbackWarning();
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
@@ -171,7 +164,9 @@ public class JavaModuleProcessor {
     }
 
     private void addRequires(ModuleDeclaration md, Object raw) {
-        if (!(raw instanceof List<?> list)) return;
+        if (!(raw instanceof List<?> list)) {
+            return;
+        }
         for (Object item : list) {
             String stmt;
             if (item instanceof String s) {
@@ -180,8 +175,12 @@ public class JavaModuleProcessor {
                 @SuppressWarnings("unchecked")
                 ModuleRequiresSpec spec = ast.convertPayload((Map<String, Object>) item, ModuleRequiresSpec.class);
                 StringBuilder sb = new StringBuilder("requires ");
-                if (spec.transitive) sb.append("transitive ");
-                if (spec.staticModifier) sb.append("static ");
+                if (spec.transitive) {
+                    sb.append("transitive ");
+                }
+                if (spec.staticModifier) {
+                    sb.append("static ");
+                }
                 sb.append(spec.name);
                 stmt = sb.toString();
             }
@@ -190,7 +189,9 @@ public class JavaModuleProcessor {
     }
 
     private void addPackageDirectives(ModuleDeclaration md, Object raw, String keyword) {
-        if (!(raw instanceof List<?> list)) return;
+        if (!(raw instanceof List<?> list)) {
+            return;
+        }
         for (Object item : list) {
             String stmt;
             if (item instanceof String s) {
@@ -216,7 +217,9 @@ public class JavaModuleProcessor {
     }
 
     private void addProvides(ModuleDeclaration md, Object raw) {
-        if (!(raw instanceof List<?> list)) return;
+        if (!(raw instanceof List<?> list)) {
+            return;
+        }
         for (Object item : list) {
             String stmt;
             if (item instanceof String s) {
@@ -235,7 +238,9 @@ public class JavaModuleProcessor {
 
     private ModuleDirective parseDirective(String stmt) {
         String clean = stmt.trim();
-        if (!clean.endsWith(";")) clean += ";";
+        if (!clean.endsWith(";")) {
+            clean += ";";
+        }
         CompilationUnit tmp = ast.parseCompilationUnit("module __dummy__ { " + clean + " }", "module-directive");
         return tmp.getModule()
                 .orElseThrow()
@@ -260,15 +265,29 @@ public class JavaModuleProcessor {
 
     private <T extends ModuleDirective> void removeDirectivesByName(
             ModuleDeclaration md, Class<T> type, List<String> names) {
-        if (names.isEmpty()) return;
+        if (names.isEmpty()) {
+            return;
+        }
         Set<String> targets = new HashSet<>(names);
         md.getDirectives().removeIf(d -> {
-            if (!type.isInstance(d)) return false;
-            if (d instanceof ModuleRequiresDirective r) return targets.contains(r.getNameAsString());
-            if (d instanceof ModuleExportsDirective e) return targets.contains(e.getNameAsString());
-            if (d instanceof ModuleOpensDirective o) return targets.contains(o.getNameAsString());
-            if (d instanceof ModuleUsesDirective u) return targets.contains(u.getNameAsString());
-            if (d instanceof ModuleProvidesDirective p) return targets.contains(p.getNameAsString());
+            if (!type.isInstance(d)) {
+                return false;
+            }
+            if (d instanceof ModuleRequiresDirective r) {
+                return targets.contains(r.getNameAsString());
+            }
+            if (d instanceof ModuleExportsDirective e) {
+                return targets.contains(e.getNameAsString());
+            }
+            if (d instanceof ModuleOpensDirective o) {
+                return targets.contains(o.getNameAsString());
+            }
+            if (d instanceof ModuleUsesDirective u) {
+                return targets.contains(u.getNameAsString());
+            }
+            if (d instanceof ModuleProvidesDirective p) {
+                return targets.contains(p.getNameAsString());
+            }
             return false;
         });
     }

@@ -1,13 +1,29 @@
 package ru.borisov.console;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.github.javaparser.ParserConfiguration;
 import ru.borisov.console.engine.PatchExecutor;
+import ru.borisov.console.model.PatchModels.ChangeOperation;
+import ru.borisov.console.model.PatchModels.OperationReport;
+import ru.borisov.console.model.PatchModels.PatchExecutionReport;
 
+import java.io.File;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class Main {
+
+    private static final int DEFAULT_VERIFY_TIMEOUT_SECONDS = 300;
 
     public static void main(String[] args) {
         System.exit(run(args));
@@ -21,41 +37,79 @@ public class Main {
         boolean backup = false;
         boolean listFiles = false;
         boolean validateOnly = false;
+        boolean preserveFormatting = false;
+        boolean jsonOutput = Arrays.asList(args).contains("--json");
         String verifyCmd = null;
+        int verifyTimeoutSeconds = DEFAULT_VERIFY_TIMEOUT_SECONDS;
+        Charset encoding = StandardCharsets.UTF_8;
+        List<Path> classpathEntries = new ArrayList<>();
         ParserConfiguration.LanguageLevel level = ParserConfiguration.LanguageLevel.JAVA_25;
 
         try {
             for (int i = 0; i < args.length; i++) {
-                switch (args[i]) {
-                    case "--project", "-p" -> projectRoot = Path.of(requireNext(args, ++i, "--project"));
-                    case "--patch", "-f" -> patchFile = Path.of(requireNext(args, ++i, "--patch"));
+                String arg = args[i];
+                switch (arg) {
+                    case "--project", "-p" -> projectRoot = Path.of(requireNext(args, ++i, arg));
+                    case "--patch", "-f" -> patchFile = Path.of(requireNext(args, ++i, arg));
                     case "--dry-run" -> dryRun = true;
                     case "--diff" -> showDiff = true;
                     case "--backup" -> backup = true;
                     case "--list-files" -> listFiles = true;
                     case "--validate-only" -> validateOnly = true;
-                    case "--verify-cmd" -> verifyCmd = requireNext(args, ++i, "--verify-cmd");
+                    case "--preserve-formatting" -> preserveFormatting = true;
+                    case "--json" -> jsonOutput = true;
+                    case "--verify-cmd" -> verifyCmd = requireNext(args, ++i, arg);
+                    case "--verify-timeout" -> {
+                        int parsed = Integer.parseInt(requireNext(args, ++i, arg).trim());
+                        if (parsed < 0) {
+                            throw new IllegalArgumentException("--verify-timeout must be >= 0");
+                        }
+                        verifyTimeoutSeconds = parsed;
+                    }
+                    case "--classpath", "-cp" -> {
+                        String rawCp = requireNext(args, ++i, arg);
+                        for (String entry : rawCp.split(Pattern.quote(File.pathSeparator))) {
+                            String trimmed = entry.trim();
+                            if (!trimmed.isEmpty()) {
+                                classpathEntries.add(Path.of(trimmed));
+                            }
+                        }
+                    }
+                    case "--encoding" -> encoding = Charset.forName(requireNext(args, ++i, arg).trim());
                     case "--java-level" -> level = ParserConfiguration.LanguageLevel.valueOf(
-                            requireNext(args, ++i, "--java-level").toUpperCase());
+                            requireNext(args, ++i, arg).toUpperCase());
                     case "--help", "-h" -> {
                         printHelp();
                         return 0;
                     }
                     default -> {
-                        System.err.println("Unknown argument: " + args[i]);
-                        printHelp();
+                        String msg = "Unknown argument: " + arg;
+                        if (jsonOutput) {
+                            printJsonError(msg);
+                        } else {
+                            System.err.println(msg);
+                            printHelp();
+                        }
                         return 1;
                     }
                 }
             }
         } catch (IllegalArgumentException e) {
-            System.err.println("ERROR: " + e.getMessage());
-            printHelp();
+            if (jsonOutput) {
+                printJsonError(e.getMessage());
+            } else {
+                System.err.println("ERROR: " + e.getMessage());
+                printHelp();
+            }
             return 1;
         }
 
         if (patchFile == null || (!listFiles && !validateOnly && projectRoot == null)) {
-            printHelp();
+            if (jsonOutput) {
+                printJsonError("Missing required --patch or --project argument");
+            } else {
+                printHelp();
+            }
             return 1;
         }
 
@@ -64,29 +118,91 @@ public class Main {
 
             if (validateOnly) {
                 List<String> validationReport = executor.validate(patchFile);
-                System.out.println("=== PATCH VALIDATION PASSED (" + validationReport.size() + " operations) ===");
-                validationReport.forEach(System.out::println);
+                if (jsonOutput) {
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("success", true);
+                    out.put("mode", "validate");
+                    out.put("patchFile", patchFile.toString());
+                    out.put("operationCount", validationReport.size());
+                    out.put("operations", validationReport);
+                    printJson(out);
+                } else {
+                    System.out.println("=== PATCH VALIDATION PASSED (" + validationReport.size() + " operations) ===");
+                    validationReport.forEach(System.out::println);
+                }
                 return 0;
             }
 
             if (listFiles) {
-                var grouped = executor.groupByFile(patchFile);
-                System.out.println("=== FILES IN PATCH (" + grouped.size() + ") ===");
-                grouped.forEach((filePath, ops) -> {
-                    String opsDesc = ops.stream()
-                            .map(o -> (o.id != null ? o.id + ":" : "") + o.action + "/" + o.targetType)
-                            .collect(Collectors.joining(", "));
-                    System.out.printf("%s  [%s]%n", filePath, opsDesc);
-                });
+                Map<String, List<ChangeOperation>> grouped = executor.groupByFile(patchFile);
+                if (jsonOutput) {
+                    Map<String, Object> filesJson = new LinkedHashMap<>();
+                    grouped.forEach((filePath, ops) -> filesJson.put(filePath, ops.stream().map(o -> {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        if (o.id != null) {
+                            item.put("id", o.id);
+                        }
+                        item.put("action", o.action);
+                        item.put("targetType", o.targetType);
+                        return item;
+                    }).toList()));
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("success", true);
+                    out.put("mode", "list-files");
+                    out.put("patchFile", patchFile.toString());
+                    out.put("fileCount", grouped.size());
+                    out.put("files", filesJson);
+                    printJson(out);
+                } else {
+                    System.out.println("=== FILES IN PATCH (" + grouped.size() + ") ===");
+                    grouped.forEach((filePath, ops) -> {
+                        String opsDesc = ops.stream()
+                                .map(o -> (o.id != null ? o.id + ":" : "") + o.action + "/" + o.targetType)
+                                .collect(Collectors.joining(", "));
+                        System.out.printf("%s  [%s]%n", filePath, opsDesc);
+                    });
+                }
                 return 0;
             }
 
-            List<String> report = executor.execute(projectRoot, patchFile, dryRun, backup, verifyCmd, showDiff);
-            System.out.println(dryRun ? "=== DRY RUN COMPLETED ===" : "=== PATCH APPLIED ===");
-            report.forEach(System.out::println);
+            PatchExecutor.ExecutionOptions options = new PatchExecutor.ExecutionOptions(
+                    dryRun,
+                    backup,
+                    verifyCmd,
+                    verifyTimeoutSeconds,
+                    showDiff,
+                    preserveFormatting,
+                    List.copyOf(classpathEntries),
+                    encoding
+            );
+            PatchExecutionReport report = executor.executeDetailed(projectRoot, patchFile, options);
+
+            if (jsonOutput) {
+                printJson(report);
+            } else {
+                System.out.println(dryRun ? "=== DRY RUN COMPLETED ===" : "=== PATCH APPLIED ===");
+                if (report.operations != null) {
+                    for (OperationReport op : report.operations) {
+                        String warnSuffix = (op.warnings != null && !op.warnings.isEmpty())
+                                ? " " + String.join(" ", op.warnings)
+                                : "";
+                        System.out.println("[" + op.id + "] " + op.summary + warnSuffix);
+                    }
+                }
+                if (report.verification != null) {
+                    System.out.println("[verify] Command succeeded: " + report.verification.command);
+                }
+                if (report.diffLines != null && !report.diffLines.isEmpty()) {
+                    report.diffLines.forEach(System.out::println);
+                }
+            }
             return 0;
         } catch (Exception e) {
-            System.err.println("ERROR: " + e.getMessage());
+            if (jsonOutput) {
+                printJsonError(e.getMessage());
+            } else {
+                System.err.println("ERROR: " + e.getMessage());
+            }
             return 2;
         }
     }
@@ -96,6 +212,24 @@ public class Main {
             throw new IllegalArgumentException("Missing value for " + flag);
         }
         return args[idx];
+    }
+
+    private static void printJson(Object value) {
+        try {
+            ObjectMapper mapper = new ObjectMapper()
+                    .setSerializationInclusion(JsonInclude.Include.NON_NULL)
+                    .enable(SerializationFeature.INDENT_OUTPUT);
+            System.out.println(mapper.writeValueAsString(value));
+        } catch (Exception ex) {
+            System.err.println("ERROR: Failed to serialize JSON output: " + ex.getMessage());
+        }
+    }
+
+    private static void printJsonError(String message) {
+        Map<String, Object> err = new LinkedHashMap<>();
+        err.put("success", false);
+        err.put("error", message);
+        printJson(err);
     }
 
     private static void printHelp() {
@@ -109,7 +243,12 @@ public class Main {
                   --backup                   Create .bak copies before modifying/deleting files
                   --list-files               Print all affected files from JSON patch and exit
                   --validate-only            Validate patch JSON structure and payloads without project access
+                  --preserve-formatting      Enable LexicalPreservingPrinter by default for Java operations
+                  -cp, --classpath <paths>   Extra JARs or class directories for SymbolSolver (OS path separator)
+                  --encoding <charset>       Default charset for files without BOM (default: UTF-8)
                   --verify-cmd <command>     Run build/test command after commit; rollback on failure
+                  --verify-timeout <seconds> Timeout for --verify-cmd in seconds, 0 = no limit (default: 300)
+                  --json                     Print machine-readable JSON output
                   --java-level <LEVEL>       JavaParser language level (default: JAVA_25)
                 """);
     }

@@ -13,30 +13,64 @@ import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclar
 import com.github.javaparser.resolution.model.SymbolReference;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFacade;
+import com.github.javaparser.symbolsolver.resolution.typesolvers.ClassLoaderTypeSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver;
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver;
+
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.Set;
-import java.util.TreeSet;
+import java.util.*;
 import java.util.stream.Stream;
 
 public final class SymbolSolverSupport {
 
-    private static final List<String> SOURCE_ROOT_SUFFIXES = List.of("/src/main/java", "/src/test/java", "/src/java", "/java");
+    private static final List<String> SOURCE_ROOT_SUFFIXES = List.of(
+            "/src/main/java",
+            "/src/test/java",
+            "/src/java",
+            "/java"
+    );
+
+    private static final List<String> COMPILED_CLASSES_SUBDIRS = List.of(
+            "target/classes",
+            "target/test-classes",
+            "build/classes/java/main",
+            "build/classes/java/test"
+    );
 
     private SymbolSolverSupport() {
+    }
+
+    public static final class SolverSession implements AutoCloseable {
+
+        private final JavaParser parser;
+        private final List<AutoCloseable> resources;
+
+        private SolverSession(JavaParser parser, List<AutoCloseable> resources) {
+            this.parser = parser;
+            this.resources = resources;
+        }
+
+        public JavaParser parser() {
+            return parser;
+        }
+
+        @Override
+        public void close() {
+            SymbolSolverSupport.clearCaches();
+            for (AutoCloseable res : resources) {
+                try {
+                    res.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     public static Set<Path> discoverJavaSourceRoots(Path projectRoot) throws IOException {
@@ -96,16 +130,124 @@ public final class SymbolSolverSupport {
         return roots;
     }
 
-    public static JavaParser createParserWithSymbolSolver(Path projectRoot, ParserConfiguration.LanguageLevel level) throws IOException {
-        return createParserWithSymbolSolver(projectRoot, level, null);
+    public static JavaParser createParserWithSymbolSolver(
+            Path projectRoot, ParserConfiguration.LanguageLevel level) throws IOException {
+        return createParserWithSymbolSolver(projectRoot, level, null, List.of());
     }
 
-    public static JavaParser createParserWithSymbolSolver(Path projectRoot, ParserConfiguration.LanguageLevel level, ProjectWorkspace workspace) throws IOException {
+    public static JavaParser createParserWithSymbolSolver(
+            Path projectRoot, ParserConfiguration.LanguageLevel level, ProjectWorkspace workspace) throws IOException {
+        return createParserWithSymbolSolver(projectRoot, level, workspace, List.of());
+    }
+
+    public static JavaParser createParserWithSymbolSolver(
+            Path projectRoot,
+            ParserConfiguration.LanguageLevel level,
+            ProjectWorkspace workspace,
+            List<Path> classpathEntries) throws IOException {
+        return createSolverSession(projectRoot, level, workspace, classpathEntries).parser();
+    }
+
+    public static SolverSession createSolverSession(
+            Path projectRoot,
+            ParserConfiguration.LanguageLevel level,
+            ProjectWorkspace workspace,
+            List<Path> classpathEntries) throws IOException {
         CombinedTypeSolver combined = new CombinedTypeSolver();
         combined.add(new ReflectionTypeSolver(false));
         combined.add(new WorkspaceAwareTypeSolver(projectRoot, workspace, level));
-        ParserConfiguration config = new ParserConfiguration().setLanguageLevel(level != null ? level : ParserConfiguration.LanguageLevel.JAVA_21).setTabSize(1).setSymbolResolver(new JavaSymbolSolver(combined));
-        return new JavaParser(config);
+
+        List<AutoCloseable> resources = new ArrayList<>();
+        Set<Path> classDirs = new LinkedHashSet<>();
+        Set<Path> jarFiles = new LinkedHashSet<>();
+
+        if (projectRoot != null) {
+            Path normRoot = projectRoot.toAbsolutePath().normalize();
+            for (String rel : COMPILED_CLASSES_SUBDIRS) {
+                Path candidate = normRoot.resolve(rel).normalize();
+                if (Files.isDirectory(candidate)) {
+                    classDirs.add(candidate);
+                }
+            }
+        }
+
+        if (classpathEntries != null) {
+            for (Path rawEntry : classpathEntries) {
+                if (rawEntry == null) {
+                    continue;
+                }
+                collectClasspathEntry(rawEntry, projectRoot, jarFiles, classDirs);
+            }
+        }
+
+        for (Path jar : jarFiles) {
+            try {
+                JarTypeSolver jarSolver = new JarTypeSolver(jar);
+                if (jarSolver instanceof AutoCloseable closeable) {
+                    resources.add(closeable);
+                }
+                combined.add(jarSolver);
+            } catch (IOException | RuntimeException ignored) {
+            }
+        }
+
+        if (!classDirs.isEmpty()) {
+            List<URL> urls = new ArrayList<>(classDirs.size());
+            for (Path dir : classDirs) {
+                urls.add(dir.toUri().toURL());
+            }
+            URLClassLoader classLoader = new URLClassLoader(urls.toArray(URL[]::new), null);
+            resources.add(classLoader);
+            combined.add(new ClassLoaderTypeSolver(classLoader));
+        }
+
+        ParserConfiguration config = new ParserConfiguration()
+                .setLanguageLevel(level != null ? level : ParserConfiguration.LanguageLevel.JAVA_21)
+                .setTabSize(1)
+                .setSymbolResolver(new JavaSymbolSolver(combined));
+        return new SolverSession(new JavaParser(config), resources);
+    }
+
+    private static void collectClasspathEntry(
+            Path rawEntry, Path projectRoot, Set<Path> jarFiles, Set<Path> classDirs) {
+        String rawStr = rawEntry.toString();
+        if (rawStr.endsWith("/*") || rawStr.endsWith("\\*")) {
+            Path dir = Path.of(rawStr.substring(0, rawStr.length() - 2));
+            Path resolved = resolveEntry(dir, projectRoot);
+            if (resolved != null && Files.isDirectory(resolved)) {
+                try (Stream<Path> entries = Files.list(resolved)) {
+                    entries.filter(Files::isRegularFile)
+                            .filter(p -> p.toString().toLowerCase(Locale.ROOT).endsWith(".jar"))
+                            .map(p -> p.toAbsolutePath().normalize())
+                            .forEach(jarFiles::add);
+                } catch (IOException ignored) {
+                }
+            }
+            return;
+        }
+        Path resolved = resolveEntry(rawEntry, projectRoot);
+        if (resolved == null) {
+            return;
+        }
+        if (Files.isRegularFile(resolved) && resolved.toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+            jarFiles.add(resolved);
+        } else if (Files.isDirectory(resolved)) {
+            classDirs.add(resolved);
+        }
+    }
+
+    private static Path resolveEntry(Path entry, Path projectRoot) {
+        try {
+            if (!entry.isAbsolute() && projectRoot != null) {
+                Path candidate = projectRoot.toAbsolutePath().normalize().resolve(entry).normalize();
+                if (Files.exists(candidate)) {
+                    return candidate;
+                }
+            }
+            return entry.toAbsolutePath().normalize();
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
     }
 
     public static Optional<CompilationUnit> parseQuietly(JavaParser parser, String source) {
@@ -135,31 +277,32 @@ public final class SymbolSolverSupport {
     }
 
     private static boolean isIgnoredPath(String norm) {
-        return norm.contains("/.git/") || norm.endsWith("/.git") || norm.contains("/target/") || norm.endsWith("/target") || norm.contains("/build/") || norm.endsWith("/build") || norm.contains("/.idea/") || norm.endsWith("/.idea") || norm.contains("/node_modules/") || norm.endsWith("/node_modules");
+        return norm.contains("/.git/") || norm.endsWith("/.git")
+                || norm.contains("/target/") || norm.endsWith("/target")
+                || norm.contains("/build/") || norm.endsWith("/build")
+                || norm.contains("/.idea/") || norm.endsWith("/.idea")
+                || norm.contains("/node_modules/") || norm.endsWith("/node_modules");
     }
 
     public static class WorkspaceAwareTypeSolver implements TypeSolver {
 
         private TypeSolver parent;
-
         private final ProjectWorkspace workspace;
-
         private final Set<Path> sourceRoots;
-
         private final JavaParser rawParser;
-
         private final Map<Path, Optional<CompilationUnit>> parsedFiles = new HashMap<>();
-
         private final Map<String, SymbolReference<ResolvedReferenceTypeDeclaration>> foundTypes = new HashMap<>();
-
         private final Map<String, List<String>> modulesToExportedPackages = new HashMap<>();
-
         private boolean modulesLoaded;
 
-        public WorkspaceAwareTypeSolver(Path projectRoot, ProjectWorkspace workspace, ParserConfiguration.LanguageLevel level) throws IOException {
+        public WorkspaceAwareTypeSolver(
+                Path projectRoot, ProjectWorkspace workspace, ParserConfiguration.LanguageLevel level)
+                throws IOException {
             this.workspace = workspace;
             this.sourceRoots = discoverJavaSourceRoots(projectRoot, workspace);
-            ParserConfiguration cfg = new ParserConfiguration().setLanguageLevel(level != null ? level : ParserConfiguration.LanguageLevel.JAVA_21).setTabSize(1);
+            ParserConfiguration cfg = new ParserConfiguration()
+                    .setLanguageLevel(level != null ? level : ParserConfiguration.LanguageLevel.JAVA_21)
+                    .setTabSize(1);
             this.rawParser = new JavaParser(cfg);
         }
 
@@ -195,15 +338,18 @@ public final class SymbolSolverSupport {
         }
 
         @Override
-        public SymbolReference<ResolvedReferenceTypeDeclaration> tryToSolveTypeInModule(String qualifiedModuleName, String simpleTypeName) {
-            if (qualifiedModuleName == null || qualifiedModuleName.isBlank() || simpleTypeName == null || simpleTypeName.isBlank()) {
+        public SymbolReference<ResolvedReferenceTypeDeclaration> tryToSolveTypeInModule(
+                String qualifiedModuleName, String simpleTypeName) {
+            if (qualifiedModuleName == null || qualifiedModuleName.isBlank()
+                    || simpleTypeName == null || simpleTypeName.isBlank()) {
                 return SymbolReference.unsolved();
             }
             ensureModulesLoaded();
             List<String> exportedPackages = modulesToExportedPackages.get(qualifiedModuleName);
             if (exportedPackages != null) {
                 for (String pkg : exportedPackages) {
-                    SymbolReference<ResolvedReferenceTypeDeclaration> maybeSolved = tryToSolveType(pkg + "." + simpleTypeName);
+                    SymbolReference<ResolvedReferenceTypeDeclaration> maybeSolved =
+                            tryToSolveType(pkg + "." + simpleTypeName);
                     if (maybeSolved.isSolved()) {
                         return maybeSolved;
                     }
@@ -256,6 +402,7 @@ public final class SymbolSolverSupport {
                 }
                 String typeName = typeNameBuilder.toString();
                 String packageName = i == 1 ? "" : String.join(".", Arrays.copyOfRange(parts, 0, i - 1));
+
                 for (Path root : sourceRoots) {
                     Path candidate;
                     try {
@@ -265,15 +412,18 @@ public final class SymbolSolverSupport {
                     }
                     Optional<CompilationUnit> cuOpt = parseFile(candidate);
                     if (cuOpt.isPresent()) {
-                        String cuPkg = cuOpt.get().getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
+                        String cuPkg = cuOpt.get().getPackageDeclaration()
+                                .map(PackageDeclaration::getNameAsString).orElse("");
                         if (cuPkg.equals(packageName)) {
                             Optional<TypeDeclaration<?>> td = findTypeDeclaration(cuOpt.get(), typeName);
                             if (td.isPresent()) {
-                                return SymbolReference.solved(JavaParserFacade.get(getRoot()).getTypeDeclaration(td.get()));
+                                return SymbolReference.solved(
+                                        JavaParserFacade.get(getRoot()).getTypeDeclaration(td.get()));
                             }
                         }
                     }
                 }
+
                 String relPkgDir = packageName.isEmpty() ? "" : packageName.replace('.', '/');
                 for (Path root : sourceRoots) {
                     Path pkgDir;
@@ -285,11 +435,13 @@ public final class SymbolSolverSupport {
                     for (Path javaFile : listJavaFilesInDir(pkgDir)) {
                         Optional<CompilationUnit> cuOpt = parseFile(javaFile);
                         if (cuOpt.isPresent()) {
-                            String cuPkg = cuOpt.get().getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
+                            String cuPkg = cuOpt.get().getPackageDeclaration()
+                                    .map(PackageDeclaration::getNameAsString).orElse("");
                             if (cuPkg.equals(packageName)) {
                                 Optional<TypeDeclaration<?>> td = findTypeDeclaration(cuOpt.get(), typeName);
                                 if (td.isPresent()) {
-                                    return SymbolReference.solved(JavaParserFacade.get(getRoot()).getTypeDeclaration(td.get()));
+                                    return SymbolReference.solved(
+                                            JavaParserFacade.get(getRoot()).getTypeDeclaration(td.get()));
                                 }
                             }
                         }
@@ -304,7 +456,10 @@ public final class SymbolSolverSupport {
             Path normDir = pkgDir.toAbsolutePath().normalize();
             if (Files.isDirectory(normDir)) {
                 try (Stream<Path> entries = Files.list(normDir)) {
-                    entries.filter(p -> p.toString().endsWith(".java")).map(p -> p.toAbsolutePath().normalize()).filter(this::isRegularJavaFile).forEach(result::add);
+                    entries.filter(p -> p.toString().endsWith(".java"))
+                            .map(p -> p.toAbsolutePath().normalize())
+                            .filter(this::isRegularJavaFile)
+                            .forEach(result::add);
                 } catch (IOException ignored) {
                 }
             }
@@ -330,7 +485,9 @@ public final class SymbolSolverSupport {
                 return Optional.empty();
             }
             try {
-                String content = workspace != null ? workspace.readString(norm) : Files.readString(norm, StandardCharsets.UTF_8);
+                String content = workspace != null
+                        ? workspace.readString(norm)
+                        : Files.readString(norm, StandardCharsets.UTF_8);
                 ParseResult<CompilationUnit> result = rawParser.parse(content);
                 if (result.isSuccessful() && result.getResult().isPresent()) {
                     CompilationUnit cu = result.getResult().get();

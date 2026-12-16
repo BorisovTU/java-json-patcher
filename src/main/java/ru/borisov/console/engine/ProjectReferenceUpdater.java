@@ -1,113 +1,146 @@
 package ru.borisov.console.engine;
 
+import com.github.javaparser.JavaParser;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.ImportDeclaration;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.PackageDeclaration;
+import com.github.javaparser.ast.body.AnnotationMemberDeclaration;
+import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.EnumDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.comments.Comment;
 import com.github.javaparser.ast.comments.JavadocComment;
 import com.github.javaparser.ast.comments.MarkdownComment;
 import com.github.javaparser.ast.comments.TraditionalJavadocComment;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.ArrayCreationExpr;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.ClassExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.InstanceOfExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.Name;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.PatternExpr;
+import com.github.javaparser.ast.expr.StringLiteralExpr;
+import com.github.javaparser.ast.expr.SwitchExpr;
+import com.github.javaparser.ast.expr.TypeExpr;
 import com.github.javaparser.ast.modules.ModuleDeclaration;
 import com.github.javaparser.ast.modules.ModuleDirective;
+import com.github.javaparser.ast.modules.ModuleExportsDirective;
+import com.github.javaparser.ast.modules.ModuleOpensDirective;
 import com.github.javaparser.ast.modules.ModuleProvidesDirective;
 import com.github.javaparser.ast.modules.ModuleUsesDirective;
+import com.github.javaparser.ast.stmt.CatchClause;
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
+import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.stmt.SwitchEntry;
+import com.github.javaparser.ast.stmt.SwitchStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
-import com.github.javaparser.printer.DefaultPrettyPrinter;
-import com.github.javaparser.printer.configuration.DefaultConfigurationOption;
-import com.github.javaparser.printer.configuration.DefaultPrinterConfiguration;
-import com.github.javaparser.printer.configuration.Indentation;
+import com.github.javaparser.ast.type.ReferenceType;
+import com.github.javaparser.ast.type.TypeParameter;
+import com.github.javaparser.resolution.declarations.ResolvedEnumConstantDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedParameterDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedTypeDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedValueDeclaration;
+import com.github.javaparser.resolution.types.ResolvedReferenceType;
+import com.github.javaparser.resolution.types.ResolvedType;
+import ru.borisov.console.engine.JavaFormattingSupport.TransformResult;
+import ru.borisov.console.engine.SymbolSolverSupport.SolverSession;
+import ru.borisov.console.model.PatchModels.ParameterSpec;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import com.github.javaparser.resolution.declarations.ResolvedTypeDeclaration;
-import com.github.javaparser.JavaParser;
-import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.expr.MethodReferenceExpr;
-import com.github.javaparser.ast.expr.StringLiteralExpr;
-import com.github.javaparser.ast.expr.SwitchExpr;
-import com.github.javaparser.ast.modules.ModuleExportsDirective;
-import com.github.javaparser.ast.modules.ModuleOpensDirective;
-import com.github.javaparser.ast.stmt.SwitchEntry;
-import com.github.javaparser.ast.stmt.SwitchStmt;
-import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
-import com.github.javaparser.resolution.declarations.ResolvedEnumConstantDeclaration;
-import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration;
-import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
-import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
-import com.github.javaparser.resolution.declarations.ResolvedValueDeclaration;
-import com.github.javaparser.resolution.types.ResolvedReferenceType;
-import com.github.javaparser.resolution.types.ResolvedType;
-import ru.borisov.console.model.PatchModels.ParameterSpec;
-import java.util.function.Function;
-import java.nio.charset.StandardCharsets;
-import com.github.javaparser.ast.expr.TypeExpr;
-import com.github.javaparser.ast.NodeList;
-import com.github.javaparser.ast.body.AnnotationMemberDeclaration;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.ConstructorDeclaration;
-import com.github.javaparser.ast.body.EnumDeclaration;
-import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.RecordDeclaration;
-import com.github.javaparser.ast.expr.ArrayCreationExpr;
-import com.github.javaparser.ast.expr.CastExpr;
-import com.github.javaparser.ast.expr.ClassExpr;
-import com.github.javaparser.ast.expr.ObjectCreationExpr;
-import com.github.javaparser.ast.stmt.CatchClause;
-import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
-import com.github.javaparser.ast.type.ReferenceType;
-import com.github.javaparser.ast.type.TypeParameter;
-import java.util.function.BiPredicate;
 
 public class ProjectReferenceUpdater {
 
-    private final AstHelper ast;
+    private static final Pattern PKG_PREFIX_PATTERN =
+            Pattern.compile("(?<![\\w$])([a-z_][a-zA-Z0-9_]*\\.)+([A-Z][\\w$]*)");
 
-    private final DefaultPrettyPrinter printer;
+    private static final Pattern PARAM_ANNOTATION_PATTERN =
+            Pattern.compile("@[\\w$.]+(?:\\([^)]*\\))?\\s*");
+
+    private record FqnParts(String packageName, String typeChain, String enclosingFqn, String simpleName) {
+    }
+
+    private final AstHelper ast;
+    private final JavaFormattingSupport formattingSupport;
 
     public ProjectReferenceUpdater(AstHelper ast) {
+        this(ast, new JavaFormattingSupport(ast));
+    }
+
+    public ProjectReferenceUpdater(AstHelper ast, JavaFormattingSupport formattingSupport) {
         this.ast = ast;
-        DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
-        cfg.addOption(new DefaultConfigurationOption(DefaultPrinterConfiguration.ConfigOption.INDENTATION, new Indentation(Indentation.IndentType.SPACES, 4)));
-        this.printer = new DefaultPrettyPrinter(cfg);
+        this.formattingSupport = formattingSupport;
     }
 
-    public List<Path> updateReferences(Path projectRoot, ProjectWorkspace workspace, String oldFqn, String newFqn) throws IOException {
-        return updateReferences(projectRoot, workspace, oldFqn, newFqn, true);
+    public List<Path> updateReferences(
+            Path projectRoot, ProjectWorkspace workspace, String oldFqn, String newFqn) throws IOException {
+        return updateReferences(projectRoot, workspace, oldFqn, newFqn, true, true, List.of());
     }
 
-    public List<Path> updateReferences(Path projectRoot, ProjectWorkspace workspace, String oldFqn, String newFqn, boolean updateConfigs) throws IOException {
+    public List<Path> updateReferences(
+            Path projectRoot, ProjectWorkspace workspace, String oldFqn, String newFqn, boolean updateConfigs)
+            throws IOException {
+        return updateReferences(projectRoot, workspace, oldFqn, newFqn, updateConfigs, true, List.of());
+    }
+
+    public List<Path> updateReferences(
+            Path projectRoot,
+            ProjectWorkspace workspace,
+            String oldFqn,
+            String newFqn,
+            boolean updateConfigs,
+            boolean preserveFormatting,
+            List<Path> classpathEntries) throws IOException {
         Objects.requireNonNull(oldFqn, "oldFqn must not be null");
         Objects.requireNonNull(newFqn, "newFqn must not be null");
         if (oldFqn.equals(newFqn)) {
             return List.of();
         }
-        String oldPkg = packageOf(oldFqn);
-        String oldSimple = simpleNameOf(oldFqn);
-        String newPkg = packageOf(newFqn);
-        String newSimple = simpleNameOf(newFqn);
+        FqnParts oldParts = splitFqn(oldFqn);
+        FqnParts newParts = splitFqn(newFqn);
+
         Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
         List<Path> updatedFiles = new ArrayList<>();
-        JavaParser solverParser = createSolverParserSafe(projectRoot, workspace);
-        try {
+
+        try (SolverSession session = openSolverSessionSafe(projectRoot, workspace, classpathEntries)) {
+            JavaParser solverParser = session != null ? session.parser() : null;
             for (Path file : javaFiles) {
                 if (!workspace.exists(file)) {
                     continue;
                 }
                 String src = workspace.readString(file);
-                boolean modified = applyCuTransform(file, src, workspace, solverParser, cu -> updateCompilationUnit(cu, oldFqn, newFqn, oldPkg, oldSimple, newPkg, newSimple));
+                boolean modified = applyCuTransform(
+                        file,
+                        src,
+                        workspace,
+                        solverParser,
+                        preserveFormatting,
+                        cu -> updateCompilationUnit(cu, oldFqn, newFqn, oldParts, newParts));
                 if (modified) {
                     updatedFiles.add(file);
                 }
@@ -115,13 +148,38 @@ public class ProjectReferenceUpdater {
         } finally {
             SymbolSolverSupport.clearCaches();
         }
+
         if (updateConfigs) {
             updatedFiles.addAll(updateNonJavaReferences(projectRoot, workspace, oldFqn, newFqn, false));
         }
         return updatedFiles;
     }
 
-    public List<Path> updateMethodReferences(Path projectRoot, ProjectWorkspace workspace, String ownerFqn, String oldMethodName, String newMethodName, String oldSignature, List<ParameterSpec> newParameters, List<String> defaultArgs) throws IOException {
+    public List<Path> updateMethodReferences(
+            Path projectRoot,
+            ProjectWorkspace workspace,
+            String ownerFqn,
+            String oldMethodName,
+            String newMethodName,
+            String oldSignature,
+            List<ParameterSpec> newParameters,
+            List<String> defaultArgs) throws IOException {
+        return updateMethodReferences(
+                projectRoot, workspace, ownerFqn, oldMethodName, newMethodName,
+                oldSignature, newParameters, defaultArgs, true, List.of());
+    }
+
+    public List<Path> updateMethodReferences(
+            Path projectRoot,
+            ProjectWorkspace workspace,
+            String ownerFqn,
+            String oldMethodName,
+            String newMethodName,
+            String oldSignature,
+            List<ParameterSpec> newParameters,
+            List<String> defaultArgs,
+            boolean preserveFormatting,
+            List<Path> classpathEntries) throws IOException {
         if (ownerFqn == null || ownerFqn.isBlank() || oldMethodName == null || oldMethodName.isBlank()) {
             return List.of();
         }
@@ -131,29 +189,37 @@ public class ProjectReferenceUpdater {
         if (!rename && !addDefaultArgs && newParameters == null) {
             return List.of();
         }
-        Integer expectedOldArgCount = countSignatureParams(oldSignature);
+
+        List<String> expectedParamTypes = parseSignatureParamTypes(oldSignature);
+        Integer expectedOldArgCount = expectedParamTypes != null ? expectedParamTypes.size() : null;
         String ownerSimple = simpleNameOf(ownerFqn);
         Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
         List<Path> updated = new ArrayList<>();
-        JavaParser solverParser = createSolverParserSafe(projectRoot, workspace);
-        try {
+
+        try (SolverSession session = openSolverSessionSafe(projectRoot, workspace, classpathEntries)) {
+            JavaParser solverParser = session != null ? session.parser() : null;
             for (Path file : javaFiles) {
                 if (!workspace.exists(file)) {
                     continue;
                 }
                 String src = workspace.readString(file);
-                boolean changed = applyCuTransform(file, src, workspace, solverParser, cu -> {
+                boolean changed = applyCuTransform(file, src, workspace, solverParser, preserveFormatting, cu -> {
                     boolean mod = false;
                     boolean insideOwnerCu = cuDeclaresType(cu, ownerFqn);
-                    boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic() && (i.getNameAsString().equals(ownerFqn + "." + oldMethodName) || i.getNameAsString().equals(ownerFqn)));
+                    boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic()
+                            && (i.getNameAsString().equals(ownerFqn + "." + oldMethodName)
+                            || i.getNameAsString().equals(ownerFqn)));
                     if (rename) {
                         for (ImportDeclaration imp : cu.getImports()) {
-                            if (imp.isStatic() && !imp.isAsterisk() && imp.getNameAsString().equals(ownerFqn + "." + oldMethodName)) {
+                            if (imp.isStatic()
+                                    && !imp.isAsterisk()
+                                    && imp.getNameAsString().equals(ownerFqn + "." + oldMethodName)) {
                                 imp.setName(ownerFqn + "." + effectiveNewName);
                                 mod = true;
                             }
                         }
                     }
+
                     for (MethodCallExpr mce : cu.findAll(MethodCallExpr.class)) {
                         if (!mce.getNameAsString().equals(oldMethodName)) {
                             continue;
@@ -161,12 +227,14 @@ public class ProjectReferenceUpdater {
                         boolean matched = false;
                         try {
                             ResolvedMethodDeclaration rmd = mce.resolve();
-                            matched = isMethodMatch(rmd, ownerFqn, oldMethodName, expectedOldArgCount);
+                            matched = isMethodMatch(rmd, ownerFqn, oldMethodName, expectedParamTypes);
                         } catch (RuntimeException ignored) {
-                            boolean argOk = expectedOldArgCount == null || mce.getArguments().size() == expectedOldArgCount;
+                            boolean argOk = expectedOldArgCount == null
+                                    || mce.getArguments().size() == expectedOldArgCount;
                             if (argOk) {
                                 if (mce.getScope().isPresent()) {
-                                    matched = scopeMatchesOwner(mce.getScope().get(), cu, ownerFqn, ownerSimple, insideOwnerCu);
+                                    matched = scopeMatchesOwner(
+                                            mce.getScope().get(), cu, ownerFqn, ownerSimple, insideOwnerCu);
                                 } else {
                                     matched = hasStaticImport || isInsideTypeOrSubtype(mce, ownerFqn);
                                 }
@@ -180,7 +248,9 @@ public class ProjectReferenceUpdater {
                             mod = true;
                         }
                         if (addDefaultArgs) {
-                            int targetArgCount = newParameters != null ? newParameters.size() : mce.getArguments().size() + defaultArgs.size();
+                            int targetArgCount = newParameters != null
+                                    ? newParameters.size()
+                                    : mce.getArguments().size() + defaultArgs.size();
                             int argIdx = 0;
                             while (mce.getArguments().size() < targetArgCount && argIdx < defaultArgs.size()) {
                                 mce.addArgument(ast.parseExpression(defaultArgs.get(argIdx++)));
@@ -188,6 +258,7 @@ public class ProjectReferenceUpdater {
                             }
                         }
                     }
+
                     if (rename) {
                         for (MethodReferenceExpr mre : cu.findAll(MethodReferenceExpr.class)) {
                             if (!mre.getIdentifier().equals(oldMethodName)) {
@@ -196,7 +267,7 @@ public class ProjectReferenceUpdater {
                             boolean matched = false;
                             try {
                                 ResolvedMethodDeclaration rmd = mre.resolve();
-                                matched = isMethodMatch(rmd, ownerFqn, oldMethodName, expectedOldArgCount);
+                                matched = isMethodMatch(rmd, ownerFqn, oldMethodName, expectedParamTypes);
                             } catch (RuntimeException ignored) {
                                 matched = scopeMatchesOwner(mre.getScope(), cu, ownerFqn, ownerSimple, insideOwnerCu);
                             }
@@ -205,11 +276,13 @@ public class ProjectReferenceUpdater {
                                 mod = true;
                             }
                         }
+
                         for (MethodDeclaration md : cu.findAll(MethodDeclaration.class)) {
                             if (!md.getNameAsString().equals(oldMethodName)) {
                                 continue;
                             }
-                            if (expectedOldArgCount != null && md.getParameters().size() != expectedOldArgCount) {
+                            if (oldSignature != null && !oldSignature.isBlank()
+                                    && !ast.matchesSignature(md, oldMethodName, oldSignature)) {
                                 continue;
                             }
                             Optional<TypeDeclaration> enc = md.findAncestor(TypeDeclaration.class);
@@ -222,6 +295,7 @@ public class ProjectReferenceUpdater {
                                 }
                             }
                         }
+
                         mod |= updateMemberDocComments(cu, oldMethodName, effectiveNewName);
                     }
                     return mod;
@@ -236,30 +310,53 @@ public class ProjectReferenceUpdater {
         return updated;
     }
 
-    public List<Path> updateFieldOrEnumConstantReferences(Path projectRoot, ProjectWorkspace workspace, String ownerFqn, String oldName, String newName, boolean isEnumConstant) throws IOException {
+    public List<Path> updateFieldOrEnumConstantReferences(
+            Path projectRoot,
+            ProjectWorkspace workspace,
+            String ownerFqn,
+            String oldName,
+            String newName,
+            boolean isEnumConstant) throws IOException {
+        return updateFieldOrEnumConstantReferences(
+                projectRoot, workspace, ownerFqn, oldName, newName, isEnumConstant, true, List.of());
+    }
+
+    public List<Path> updateFieldOrEnumConstantReferences(
+            Path projectRoot,
+            ProjectWorkspace workspace,
+            String ownerFqn,
+            String oldName,
+            String newName,
+            boolean isEnumConstant,
+            boolean preserveFormatting,
+            List<Path> classpathEntries) throws IOException {
         if (ownerFqn == null || ownerFqn.isBlank() || oldName == null || newName == null || oldName.equals(newName)) {
             return List.of();
         }
         String ownerSimple = simpleNameOf(ownerFqn);
         Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
         List<Path> updated = new ArrayList<>();
-        JavaParser solverParser = createSolverParserSafe(projectRoot, workspace);
-        try {
+
+        try (SolverSession session = openSolverSessionSafe(projectRoot, workspace, classpathEntries)) {
+            JavaParser solverParser = session != null ? session.parser() : null;
             for (Path file : javaFiles) {
                 if (!workspace.exists(file)) {
                     continue;
                 }
                 String src = workspace.readString(file);
-                boolean changed = applyCuTransform(file, src, workspace, solverParser, cu -> {
+                boolean changed = applyCuTransform(file, src, workspace, solverParser, preserveFormatting, cu -> {
                     boolean mod = false;
                     boolean insideOwnerCu = cuDeclaresType(cu, ownerFqn);
-                    boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic() && (i.getNameAsString().equals(ownerFqn + "." + oldName) || i.getNameAsString().equals(ownerFqn)));
+                    boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic()
+                            && (i.getNameAsString().equals(ownerFqn + "." + oldName)
+                            || i.getNameAsString().equals(ownerFqn)));
                     for (ImportDeclaration imp : cu.getImports()) {
                         if (imp.isStatic() && !imp.isAsterisk() && imp.getNameAsString().equals(ownerFqn + "." + oldName)) {
                             imp.setName(ownerFqn + "." + newName);
                             mod = true;
                         }
                     }
+
                     for (FieldAccessExpr fae : cu.findAll(FieldAccessExpr.class)) {
                         if (!fae.getNameAsString().equals(oldName)) {
                             continue;
@@ -276,6 +373,7 @@ public class ProjectReferenceUpdater {
                             mod = true;
                         }
                     }
+
                     for (NameExpr ne : cu.findAll(NameExpr.class)) {
                         if (!ne.getNameAsString().equals(oldName)) {
                             continue;
@@ -288,7 +386,8 @@ public class ProjectReferenceUpdater {
                                 ResolvedValueDeclaration rvd = ne.resolve();
                                 matched = isFieldOrEnumMatch(rvd, ownerFqn, oldName);
                             } catch (RuntimeException ignored) {
-                                matched = !isShadowedLocalOrParam(ne, oldName) && (hasStaticImport || isInsideTypeOrSubtype(ne, ownerFqn));
+                                matched = !isShadowedLocalOrParam(ne, oldName)
+                                        && (hasStaticImport || isInsideTypeOrSubtype(ne, ownerFqn));
                             }
                         }
                         if (matched) {
@@ -296,6 +395,7 @@ public class ProjectReferenceUpdater {
                             mod = true;
                         }
                     }
+
                     mod |= updateMemberDocComments(cu, oldName, newName);
                     return mod;
                 });
@@ -309,19 +409,39 @@ public class ProjectReferenceUpdater {
         return updated;
     }
 
-    public List<Path> updatePackageReferences(Path projectRoot, ProjectWorkspace workspace, String oldPkg, String newPkg, boolean recursive, boolean updateConfigs) throws IOException {
+    public List<Path> updatePackageReferences(
+            Path projectRoot,
+            ProjectWorkspace workspace,
+            String oldPkg,
+            String newPkg,
+            boolean recursive,
+            boolean updateConfigs) throws IOException {
+        return updatePackageReferences(
+                projectRoot, workspace, oldPkg, newPkg, recursive, updateConfigs, true, List.of());
+    }
+
+    public List<Path> updatePackageReferences(
+            Path projectRoot,
+            ProjectWorkspace workspace,
+            String oldPkg,
+            String newPkg,
+            boolean recursive,
+            boolean updateConfigs,
+            boolean preserveFormatting,
+            List<Path> classpathEntries) throws IOException {
         if (oldPkg == null || oldPkg.isBlank() || newPkg == null || oldPkg.equals(newPkg)) {
             return List.of();
         }
         Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
         List<Path> updated = new ArrayList<>();
         Pattern strPkgPattern = Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldPkg) + "(?=[.\\w$]|$)");
+
         for (Path file : javaFiles) {
             if (!workspace.exists(file)) {
                 continue;
             }
             String src = workspace.readString(file);
-            boolean changed = applyCuTransform(file, src, workspace, null, cu -> {
+            boolean changed = applyCuTransform(file, src, workspace, null, preserveFormatting, cu -> {
                 boolean mod = false;
                 for (ImportDeclaration imp : cu.getImports()) {
                     if (imp.isModule()) {
@@ -336,6 +456,7 @@ public class ProjectReferenceUpdater {
                         mod = true;
                     }
                 }
+
                 if (cu.getModule().isPresent()) {
                     ModuleDeclaration md = cu.getModule().get();
                     for (ModuleDirective d : md.getDirectives()) {
@@ -363,10 +484,14 @@ public class ProjectReferenceUpdater {
                         }
                     }
                 }
+
                 mod |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
                     if (orig.getScope().isPresent()) {
                         String qName = qualifiedTypeNameWithoutArgs(orig);
-                        boolean scopeAlsoMatches = orig.getScope().map(s -> s.getScope().isPresent() && matchesQualifiedInPackage(qualifiedTypeNameWithoutArgs(s), oldPkg, recursive)).orElse(false);
+                        boolean scopeAlsoMatches = orig.getScope()
+                                .map(s -> s.getScope().isPresent()
+                                        && matchesQualifiedInPackage(qualifiedTypeNameWithoutArgs(s), oldPkg, recursive))
+                                .orElse(false);
                         if (!scopeAlsoMatches && matchesQualifiedInPackage(qName, oldPkg, recursive)) {
                             applyQualifiedTypeReplacement(target, replacePackagePrefix(qName, oldPkg, newPkg));
                             return true;
@@ -374,6 +499,7 @@ public class ProjectReferenceUpdater {
                     }
                     return false;
                 });
+
                 for (AnnotationExpr a : cu.findAll(AnnotationExpr.class)) {
                     String an = a.getNameAsString();
                     if (matchesQualifiedInPackage(an, oldPkg, recursive)) {
@@ -381,7 +507,9 @@ public class ProjectReferenceUpdater {
                         mod = true;
                     }
                 }
-                for (FieldAccessExpr fa : cu.findAll(FieldAccessExpr.class).stream().filter(f -> matchesPackage(f.toString(), oldPkg, recursive)).toList()) {
+                for (FieldAccessExpr fa : cu.findAll(FieldAccessExpr.class).stream()
+                        .filter(f -> matchesPackage(f.toString(), oldPkg, recursive))
+                        .toList()) {
                     if (fa.getParentNode().isPresent()) {
                         fa.replace(ast.parseExpression(replacePackagePrefix(fa.toString(), oldPkg, newPkg)));
                         mod = true;
@@ -401,20 +529,27 @@ public class ProjectReferenceUpdater {
                 updated.add(file);
             }
         }
+
         if (updateConfigs) {
             updated.addAll(updateNonJavaReferences(projectRoot, workspace, oldPkg, newPkg, true));
         }
         return updated;
     }
 
-    public List<Path> updateNonJavaReferences(Path projectRoot, ProjectWorkspace workspace, String oldRef, String newRef, boolean isPackageRename) throws IOException {
+    public List<Path> updateNonJavaReferences(
+            Path projectRoot, ProjectWorkspace workspace, String oldRef, String newRef, boolean isPackageRename)
+            throws IOException {
         if (projectRoot == null || oldRef == null || oldRef.isBlank() || newRef == null || oldRef.equals(newRef)) {
             return List.of();
         }
         Set<Path> candidates = new TreeSet<>();
         if (Files.isDirectory(projectRoot)) {
             try (Stream<Path> walk = Files.walk(projectRoot)) {
-                walk.filter(Files::isRegularFile).filter(p -> !isIgnoredBuildOrVcsPath(p)).filter(this::isSupportedConfigOrSpiFile).map(p -> p.toAbsolutePath().normalize()).forEach(candidates::add);
+                walk.filter(Files::isRegularFile)
+                        .filter(p -> !isIgnoredBuildOrVcsPath(p))
+                        .filter(this::isSupportedConfigOrSpiFile)
+                        .map(p -> p.toAbsolutePath().normalize())
+                        .forEach(candidates::add);
             }
         }
         for (ProjectWorkspace.FileChange change : workspace.collectChanges()) {
@@ -422,10 +557,12 @@ public class ProjectReferenceUpdater {
                 candidates.add(change.path().toAbsolutePath().normalize());
             }
         }
+
         Pattern fqnPattern = Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldRef) + "(?![\\w$])");
         Pattern pkgConfigPattern = Pattern.compile("(?<![\\w$])" + Pattern.quote(oldRef) + "(?![\\w$])");
         Pattern pkgDotPattern = Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldRef) + "(?=\\.[A-Za-z_$*])");
         List<Path> updated = new ArrayList<>();
+
         for (Path file : candidates) {
             if (!workspace.exists(file)) {
                 continue;
@@ -433,10 +570,17 @@ public class ProjectReferenceUpdater {
             String content = workspace.readString(file);
             String norm = file.toString().replace('\\', '/');
             String fileName = file.getFileName() != null ? file.getFileName().toString() : "";
-            boolean isBuildScript = fileName.equals("pom.xml") || fileName.endsWith(".gradle") || fileName.endsWith(".gradle.kts");
-            Pattern activePattern = !isPackageRename ? fqnPattern : (isBuildScript ? pkgDotPattern : pkgConfigPattern);
+            boolean isBuildScript = fileName.equals("pom.xml")
+                    || fileName.endsWith(".gradle")
+                    || fileName.endsWith(".gradle.kts");
+            Pattern activePattern = !isPackageRename
+                    ? fqnPattern
+                    : (isBuildScript ? pkgDotPattern : pkgConfigPattern);
             String updatedContent = activePattern.matcher(content).replaceAll(Matcher.quoteReplacement(newRef));
-            boolean renamedSpi = norm.contains("/META-INF/services/") && ((!isPackageRename && fileName.equals(oldRef)) || (isPackageRename && (fileName.equals(oldRef) || fileName.startsWith(oldRef + "."))));
+
+            boolean renamedSpi = norm.contains("/META-INF/services/")
+                    && ((!isPackageRename && fileName.equals(oldRef))
+                    || (isPackageRename && (fileName.equals(oldRef) || fileName.startsWith(oldRef + "."))));
             if (renamedSpi) {
                 String newSpiName = isPackageRename ? replacePackagePrefix(fileName, oldRef, newRef) : newRef;
                 Path newSpiPath = file.resolveSibling(newSpiName);
@@ -450,38 +594,84 @@ public class ProjectReferenceUpdater {
         return updated;
     }
 
-    private boolean updateCompilationUnit(CompilationUnit cu, String oldFqn, String newFqn, String oldPkg, String oldSimple, String newPkg, String newSimple) {
+    private boolean updateCompilationUnit(
+            CompilationUnit cu, String oldFqn, String newFqn, FqnParts oldParts, FqnParts newParts) {
+        String oldPkg = oldParts.packageName();
+        String oldSimple = oldParts.simpleName();
+        String oldEnclosing = oldParts.enclosingFqn();
+        String oldTypeChain = oldParts.typeChain();
+
+        String newPkg = newParts.packageName();
+        String newSimple = newParts.simpleName();
+        String newTypeChain = newParts.typeChain();
+
+        boolean isNestedTarget = !oldEnclosing.isEmpty();
         boolean changed = false;
         boolean importedOldType = false;
+        boolean importedEnclosingType = false;
         String currentPkg = cu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
         boolean sameOldPackage = currentPkg.equals(oldPkg);
+
         for (ImportDeclaration imp : cu.getImports()) {
             if (imp.isModule()) {
                 continue;
             }
             String impName = imp.getNameAsString();
-            if (!imp.isAsterisk() && !imp.isStatic() && impName.equals(oldFqn)) {
-                imp.setName(newFqn);
-                importedOldType = true;
-                changed = true;
+            if (!imp.isAsterisk() && !imp.isStatic()) {
+                if (impName.equals(oldFqn)) {
+                    imp.setName(newFqn);
+                    importedOldType = true;
+                    changed = true;
+                } else if (impName.startsWith(oldFqn + ".")) {
+                    imp.setName(newFqn + impName.substring(oldFqn.length()));
+                    changed = true;
+                } else if (isNestedTarget && impName.equals(oldEnclosing)) {
+                    importedEnclosingType = true;
+                }
+            } else if (imp.isAsterisk() && !imp.isStatic()) {
+                if (impName.equals(oldFqn) || impName.startsWith(oldFqn + ".")) {
+                    imp.setName(newFqn + impName.substring(oldFqn.length()));
+                    changed = true;
+                }
             } else if (imp.isStatic() && (impName.equals(oldFqn) || impName.startsWith(oldFqn + "."))) {
-                String suffix = impName.substring(oldFqn.length());
-                imp.setName(newFqn + suffix);
+                imp.setName(newFqn + impName.substring(oldFqn.length()));
                 changed = true;
             }
         }
-        boolean wildcardImportedOldPkg = !oldPkg.isBlank() && cu.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isModule() && i.isAsterisk() && i.getNameAsString().equals(oldPkg));
-        boolean explicitOtherSameSimple = cu.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && !i.getNameAsString().equals(oldFqn) && !i.getNameAsString().equals(newFqn) && simpleNameOf(i.getNameAsString()).equals(oldSimple));
+
+        boolean wildcardImportedOldPkg = !oldPkg.isBlank() && cu.getImports().stream()
+                .anyMatch(i -> !i.isStatic() && !i.isModule() && i.isAsterisk() && i.getNameAsString().equals(oldPkg));
+        boolean wildcardImportedEnclosing = isNestedTarget && cu.getImports().stream()
+                .anyMatch(i -> !i.isModule() && i.isAsterisk() && i.getNameAsString().equals(oldEnclosing));
+        boolean explicitOtherSameSimple = cu.getImports().stream()
+                .anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule()
+                        && !i.getNameAsString().equals(oldFqn)
+                        && !i.getNameAsString().equals(newFqn)
+                        && simpleNameOf(i.getNameAsString()).equals(oldSimple));
+
+        boolean insideEnclosingCu = isNestedTarget && cuDeclaresType(cu, oldEnclosing);
         boolean implicitOldTypeScope = sameOldPackage || (wildcardImportedOldPkg && !explicitOtherSameSimple);
+
         if (cu.getModule().isPresent()) {
             changed |= updateModuleDirectives(cu.getModule().get(), oldFqn, newFqn);
         }
-        boolean declaresSameSimpleName = cu.findAll(TypeDeclaration.class).stream().anyMatch(t -> t.getNameAsString().equals(oldSimple));
-        boolean canMatchSimple = importedOldType || (implicitOldTypeScope && !declaresSameSimpleName);
-        boolean updateSimpleRefs = canMatchSimple && !oldSimple.equals(newSimple);
-        if (updateSimpleRefs) {
+
+        boolean declaresSameSimpleName = cu.findAll(TypeDeclaration.class).stream()
+                .map(t -> (TypeDeclaration<?>) t)
+                .anyMatch(t -> t.getNameAsString().equals(oldSimple)
+                        && !t.getFullyQualifiedName().map(oldFqn::equals).orElse(false));
+
+        boolean canMatchSimple = isNestedTarget
+                ? (importedOldType
+                || ((wildcardImportedEnclosing || insideEnclosingCu)
+                && !explicitOtherSameSimple && !declaresSameSimpleName))
+                : (importedOldType || (implicitOldTypeScope && !declaresSameSimpleName));
+
+        if (canMatchSimple && !oldSimple.equals(newSimple)) {
             changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
-                if (orig.getScope().isEmpty() && orig.getNameAsString().equals(oldSimple) && !resolvesToDifferentType(orig, oldFqn)) {
+                if (orig.getScope().isEmpty()
+                        && orig.getNameAsString().equals(oldSimple)
+                        && !resolvesToDifferentType(orig, oldFqn)) {
                     target.setName(newSimple);
                     return true;
                 }
@@ -504,6 +694,42 @@ public class ProjectReferenceUpdater {
                 }
             }
         }
+
+        // Ссылки вида Outer.Inner (без пакета), когда импортирован Outer или файл в том же пакете
+        boolean canMatchTypeChain = isNestedTarget
+                && !oldTypeChain.equals(newTypeChain)
+                && (importedEnclosingType || sameOldPackage || wildcardImportedOldPkg || insideEnclosingCu);
+        if (canMatchTypeChain) {
+            changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
+                if (orig.getScope().isPresent()
+                        && qualifiedTypeNameWithoutArgs(orig).equals(oldTypeChain)
+                        && !resolvesToDifferentType(orig, oldFqn)) {
+                    applyQualifiedTypeReplacement(target, newTypeChain);
+                    return true;
+                }
+                return false;
+            });
+            for (AnnotationExpr a : cu.findAll(AnnotationExpr.class)) {
+                String an = a.getNameAsString();
+                if (an.equals(oldTypeChain)) {
+                    a.setName(newTypeChain);
+                    changed = true;
+                } else if (an.startsWith(oldTypeChain + ".")) {
+                    a.setName(newTypeChain + an.substring(oldTypeChain.length()));
+                    changed = true;
+                }
+            }
+            List<FieldAccessExpr> chainFieldAccesses = cu.findAll(FieldAccessExpr.class).stream()
+                    .filter(fa -> fa.toString().equals(oldTypeChain))
+                    .toList();
+            for (FieldAccessExpr fa : chainFieldAccesses) {
+                if (fa.getParentNode().isPresent()) {
+                    fa.replace(ast.parseExpression(newTypeChain));
+                    changed = true;
+                }
+            }
+        }
+
         if (!oldPkg.isBlank()) {
             changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
                 if (orig.getScope().isPresent() && qualifiedTypeNameWithoutArgs(orig).equals(oldFqn)) {
@@ -522,7 +748,9 @@ public class ProjectReferenceUpdater {
                     changed = true;
                 }
             }
-            List<FieldAccessExpr> fqnFieldAccesses = cu.findAll(FieldAccessExpr.class).stream().filter(fa -> fa.toString().equals(oldFqn)).toList();
+            List<FieldAccessExpr> fqnFieldAccesses = cu.findAll(FieldAccessExpr.class).stream()
+                    .filter(fa -> fa.toString().equals(oldFqn))
+                    .toList();
             for (FieldAccessExpr fa : fqnFieldAccesses) {
                 if (fa.getParentNode().isPresent()) {
                     fa.replace(ast.parseExpression(newFqn));
@@ -530,18 +758,34 @@ public class ProjectReferenceUpdater {
                 }
             }
         }
-        changed |= updateDocComments(cu, oldFqn, newFqn, oldSimple, newSimple, canMatchSimple);
-        if (implicitOldTypeScope && !declaresSameSimpleName && !oldPkg.equals(newPkg) && !newPkg.isBlank()) {
+
+        changed |= updateDocComments(
+                cu, oldFqn, newFqn, oldSimple, newSimple,
+                isNestedTarget ? oldTypeChain : null,
+                isNestedTarget ? newTypeChain : null,
+                canMatchSimple, canMatchTypeChain);
+
+        if (!isNestedTarget && implicitOldTypeScope && !declaresSameSimpleName
+                && !oldPkg.equals(newPkg) && !newPkg.isBlank()) {
             String targetSimple = oldSimple.equals(newSimple) ? oldSimple : newSimple;
-            boolean usesSimple = cu.findAll(ClassOrInterfaceType.class).stream().anyMatch(t -> t.getScope().isEmpty() && t.getNameAsString().equals(targetSimple)) || cu.findAll(NameExpr.class).stream().anyMatch(n -> n.getNameAsString().equals(targetSimple)) || cu.findAll(AnnotationExpr.class).stream().anyMatch(a -> a.getNameAsString().equals(targetSimple) || a.getNameAsString().startsWith(targetSimple + "."));
+            boolean usesSimple = cu.findAll(ClassOrInterfaceType.class).stream()
+                    .anyMatch(t -> t.getScope().isEmpty() && t.getNameAsString().equals(targetSimple))
+                    || cu.findAll(NameExpr.class).stream()
+                    .anyMatch(n -> n.getNameAsString().equals(targetSimple))
+                    || cu.findAll(AnnotationExpr.class).stream()
+                    .anyMatch(a -> a.getNameAsString().equals(targetSimple)
+                            || a.getNameAsString().startsWith(targetSimple + "."));
             if (usesSimple) {
-                boolean alreadyImported = cu.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));
+                boolean alreadyImported = cu.getImports().stream()
+                        .anyMatch(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule()
+                                && i.getNameAsString().equals(newFqn));
                 if (!alreadyImported) {
                     cu.addImport(newFqn);
                     changed = true;
                 }
             }
         }
+
         if (!oldPkg.isBlank()) {
             Pattern strFqnPattern = Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldFqn) + "(?![\\w$])");
             for (StringLiteralExpr str : cu.findAll(StringLiteralExpr.class)) {
@@ -553,8 +797,10 @@ public class ProjectReferenceUpdater {
                 }
             }
         }
+
         if (currentPkg.equals(newPkg)) {
-            changed |= cu.getImports().removeIf(i -> !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));
+            changed |= cu.getImports().removeIf(i ->
+                    !i.isStatic() && !i.isAsterisk() && !i.isModule() && i.getNameAsString().equals(newFqn));
         }
         return changed;
     }
@@ -582,20 +828,45 @@ public class ProjectReferenceUpdater {
         return changed;
     }
 
-    private boolean updateDocComments(CompilationUnit cu, String oldFqn, String newFqn, String oldSimple, String newSimple, boolean canMatchSimpleName) {
+    private boolean updateDocComments(
+            CompilationUnit cu,
+            String oldFqn,
+            String newFqn,
+            String oldSimple,
+            String newSimple,
+            String oldTypeChain,
+            String newTypeChain,
+            boolean canMatchSimpleName,
+            boolean canMatchTypeChain) {
         boolean changed = false;
         Set<Comment> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         List<Comment> comments = new ArrayList<>();
         cu.getComment().ifPresent(comments::add);
         comments.addAll(cu.getAllContainedComments());
-        Pattern fqnPattern = oldFqn.contains(".") ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldFqn) + "(?![\\w$])") : null;
-        Pattern tagSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple)) ? Pattern.compile("((?:@throws|@exception|@see)\\s+|\\{@(?:link|linkplain|value)\\s+#?)" + Pattern.quote(oldSimple) + "(?![\\w$])") : null;
-        Pattern mdSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple)) ? Pattern.compile("(\\[(?:[^\\]]*\\]\\[)?\\s*)" + Pattern.quote(oldSimple) + "(?=(?:\\.[A-Z][\\w$]*)*(?:#[^\\]\\s]*)?\\s*])") : null;
+
+        Pattern fqnPattern = oldFqn.contains(".")
+                ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldFqn) + "(?![\\w$])")
+                : null;
+        Pattern chainPattern = (canMatchTypeChain && oldTypeChain != null && !oldTypeChain.equals(newTypeChain))
+                ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldTypeChain) + "(?![\\w$])")
+                : null;
+        Pattern tagSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple))
+                ? Pattern.compile("((?:@throws|@exception|@see)\\s+|\\{@(?:link|linkplain|value)\\s+#?)"
+                + Pattern.quote(oldSimple) + "(?![\\w$])")
+                : null;
+        Pattern mdSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple))
+                ? Pattern.compile("(\\[(?:[^\\]]*\\]\\[)?\\s*)"
+                + Pattern.quote(oldSimple)
+                + "(?=(?:\\.[A-Z][\\w$]*)*(?:#[^\\]\\s]*)?\\s*])")
+                : null;
+
         for (Comment comment : comments) {
             if (!visited.add(comment)) {
                 continue;
             }
-            if (!(comment instanceof JavadocComment || comment instanceof TraditionalJavadocComment || comment instanceof MarkdownComment)) {
+            if (!(comment instanceof JavadocComment
+                    || comment instanceof TraditionalJavadocComment
+                    || comment instanceof MarkdownComment)) {
                 continue;
             }
             String content = comment.getContent();
@@ -603,11 +874,16 @@ public class ProjectReferenceUpdater {
             if (fqnPattern != null) {
                 updated = fqnPattern.matcher(updated).replaceAll(Matcher.quoteReplacement(newFqn));
             }
+            if (chainPattern != null) {
+                updated = chainPattern.matcher(updated).replaceAll(Matcher.quoteReplacement(newTypeChain));
+            }
             if (tagSimplePattern != null) {
-                updated = tagSimplePattern.matcher(updated).replaceAll("$1" + Matcher.quoteReplacement(newSimple));
+                updated = tagSimplePattern.matcher(updated)
+                        .replaceAll("$1" + Matcher.quoteReplacement(newSimple));
             }
             if (comment instanceof MarkdownComment && mdSimplePattern != null) {
-                updated = mdSimplePattern.matcher(updated).replaceAll("$1" + Matcher.quoteReplacement(newSimple));
+                updated = mdSimplePattern.matcher(updated)
+                        .replaceAll("$1" + Matcher.quoteReplacement(newSimple));
             }
             if (!updated.equals(content)) {
                 replaceCommentContent(comment, updated);
@@ -617,9 +893,25 @@ public class ProjectReferenceUpdater {
         return changed;
     }
 
-    private String packageOf(String fqn) {
-        int idx = fqn.lastIndexOf('.');
-        return idx < 0 ? "" : fqn.substring(0, idx);
+    private FqnParts splitFqn(String fqn) {
+        String[] segments = fqn.split("\\.");
+        int typeStartIdx = -1;
+        for (int i = 0; i < segments.length; i++) {
+            String seg = segments[i];
+            if (!seg.isEmpty() && Character.isUpperCase(seg.charAt(0))) {
+                typeStartIdx = i;
+                break;
+            }
+        }
+        if (typeStartIdx < 0) {
+            typeStartIdx = Math.max(0, segments.length - 1);
+        }
+        String pkg = typeStartIdx == 0 ? "" : String.join(".", Arrays.copyOfRange(segments, 0, typeStartIdx));
+        String typeChain = String.join(".", Arrays.copyOfRange(segments, typeStartIdx, segments.length));
+        int lastDot = fqn.lastIndexOf('.');
+        String simple = lastDot < 0 ? fqn : fqn.substring(lastDot + 1);
+        String enclosingFqn = typeStartIdx < segments.length - 1 ? fqn.substring(0, lastDot) : "";
+        return new FqnParts(pkg, typeChain, enclosingFqn, simple);
     }
 
     private String simpleNameOf(String fqn) {
@@ -659,23 +951,62 @@ public class ProjectReferenceUpdater {
         Set<Path> javaFiles = new TreeSet<>();
         if (projectRoot != null && Files.isDirectory(projectRoot)) {
             try (Stream<Path> walk = Files.walk(projectRoot)) {
-                walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".java")).filter(p -> !isIgnoredBuildOrVcsPath(p)).map(p -> p.toAbsolutePath().normalize()).forEach(javaFiles::add);
+                walk.filter(Files::isRegularFile)
+                        .filter(p -> p.toString().endsWith(".java"))
+                        .filter(p -> !isIgnoredBuildOrVcsPath(p))
+                        .map(p -> p.toAbsolutePath().normalize())
+                        .forEach(javaFiles::add);
             }
         }
         for (ProjectWorkspace.FileChange change : workspace.collectChanges()) {
-            if (change.kind() != ProjectWorkspace.ChangeKind.DELETE && change.path().toString().endsWith(".java")) {
+            if (change.kind() != ProjectWorkspace.ChangeKind.DELETE
+                    && change.path().toString().endsWith(".java")) {
                 javaFiles.add(change.path().toAbsolutePath().normalize());
             }
         }
         return javaFiles;
     }
 
-    private JavaParser createSolverParserSafe(Path projectRoot) {
-        return createSolverParserSafe(projectRoot, null);
+    private SolverSession openSolverSessionSafe(
+            Path projectRoot, ProjectWorkspace workspace, List<Path> classpathEntries) {
+        try {
+            return SymbolSolverSupport.createSolverSession(
+                    projectRoot, ast.getLanguageLevel(), workspace, classpathEntries);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
-    private boolean applyCuTransform(Path file, String src, ProjectWorkspace workspace, JavaParser solverParser, Function<CompilationUnit, Boolean> mutator) {
-        return applyCuTransform(file, src, workspace, solverParser, true, mutator);
+    private CompilationUnit parseForTransform(Path file, String src, JavaParser solverParser) {
+        return (solverParser != null
+                ? SymbolSolverSupport.parseQuietly(solverParser, src)
+                : Optional.<CompilationUnit>empty())
+                .orElseGet(() -> ast.parseCompilationUnit(src, file.toString()));
+    }
+
+    private boolean applyCuTransform(
+            Path file,
+            String src,
+            ProjectWorkspace workspace,
+            JavaParser solverParser,
+            boolean preserveFormatting,
+            Function<CompilationUnit, Boolean> mutator) {
+        try {
+            TransformResult<Boolean> res = formattingSupport.transform(
+                    file.toString(),
+                    () -> parseForTransform(file, src, solverParser),
+                    preserveFormatting,
+                    mutator,
+                    Boolean.TRUE::equals
+            );
+            if (!res.applied()) {
+                return false;
+            }
+            workspace.writeString(file, res.rendered());
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private boolean isSupportedConfigOrSpiFile(Path path) {
@@ -684,15 +1015,28 @@ public class ProjectReferenceUpdater {
             return true;
         }
         String lower = norm.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".yaml") || lower.endsWith(".yml") || lower.endsWith(".properties") || lower.endsWith(".xml") || lower.endsWith(".toml") || lower.endsWith(".gradle") || lower.endsWith(".gradle.kts");
+        return lower.endsWith(".yaml")
+                || lower.endsWith(".yml")
+                || lower.endsWith(".properties")
+                || lower.endsWith(".xml")
+                || lower.endsWith(".toml")
+                || lower.endsWith(".gradle")
+                || lower.endsWith(".gradle.kts");
     }
 
     private boolean isIgnoredBuildOrVcsPath(Path path) {
         String norm = path.toString().replace('\\', '/');
-        return norm.contains("/.git/") || norm.contains("/target/") || norm.contains("/build/") || norm.contains("/.idea/") || norm.contains("/node_modules/") || norm.endsWith(".bak") || norm.endsWith(".class") || norm.endsWith(".jar");
+        return norm.contains("/.git/")
+                || norm.contains("/target/")
+                || norm.contains("/build/")
+                || norm.contains("/.idea/")
+                || norm.contains("/node_modules/")
+                || norm.endsWith(".bak")
+                || norm.endsWith(".class")
+                || norm.endsWith(".jar");
     }
 
-    private Integer countSignatureParams(String signature) {
+    private List<String> parseSignatureParamTypes(String signature) {
         if (signature == null || signature.isBlank()) {
             return null;
         }
@@ -703,28 +1047,83 @@ public class ProjectReferenceUpdater {
         }
         String inside = signature.substring(open + 1, close).trim();
         if (inside.isEmpty()) {
-            return 0;
+            return List.of();
         }
+        List<String> result = new ArrayList<>();
         int depth = 0;
-        int count = 1;
+        int start = 0;
         for (int i = 0; i < inside.length(); i++) {
             char c = inside.charAt(i);
-            if (c == '<')
+            if (c == '<' || c == '(') {
                 depth++;
-            else if (c == '>')
+            } else if (c == '>' || c == ')') {
                 depth--;
-            else if (c == ',' && depth == 0)
-                count++;
+            } else if (c == ',' && depth == 0) {
+                result.add(inside.substring(start, i).trim());
+                start = i + 1;
+            }
         }
-        return count;
+        result.add(inside.substring(start).trim());
+        return result;
     }
 
-    private boolean isMethodMatch(ResolvedMethodDeclaration rmd, String ownerFqn, String methodName, Integer expectedArgCount) {
+    private String normalizeParamType(String rawType, boolean simplifyFqn) {
+        String cleaned = PARAM_ANNOTATION_PATTERN.matcher(rawType).replaceAll("")
+                .replaceAll("\\bfinal\\s+", "")
+                .replaceAll("\\s+", "")
+                .replace("...", "[]");
+        return simplifyFqn ? PKG_PREFIX_PATTERN.matcher(cleaned).replaceAll("$2") : cleaned;
+    }
+
+    private String stripGenerics(String typeStr) {
+        StringBuilder sb = new StringBuilder(typeStr.length());
+        int depth = 0;
+        for (int i = 0; i < typeStr.length(); i++) {
+            char c = typeStr.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                if (depth > 0) {
+                    depth--;
+                }
+            } else if (depth == 0) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private boolean isMethodMatch(
+            ResolvedMethodDeclaration rmd,
+            String ownerFqn,
+            String methodName,
+            List<String> expectedParamTypes) {
         if (!rmd.getName().equals(methodName)) {
             return false;
         }
-        if (expectedArgCount != null && rmd.getNumberOfParams() != expectedArgCount) {
-            return false;
+        if (expectedParamTypes != null) {
+            if (rmd.getNumberOfParams() != expectedParamTypes.size()) {
+                return false;
+            }
+            for (int i = 0; i < expectedParamTypes.size(); i++) {
+                String expectedFull = normalizeParamType(expectedParamTypes.get(i), false);
+                String expectedSimple = normalizeParamType(expectedParamTypes.get(i), true);
+                String actualDesc;
+                try {
+                    ResolvedParameterDeclaration param = rmd.getParam(i);
+                    actualDesc = param.getType().describe();
+                } catch (RuntimeException ignored) {
+                    continue;
+                }
+                String actualFull = normalizeParamType(actualDesc, false);
+                String actualSimple = normalizeParamType(actualDesc, true);
+                boolean paramMatches = actualFull.equals(expectedFull)
+                        || actualSimple.equals(expectedSimple)
+                        || stripGenerics(actualSimple).equals(stripGenerics(expectedSimple));
+                if (!paramMatches) {
+                    return false;
+                }
+            }
         }
         ResolvedReferenceTypeDeclaration decl = rmd.declaringType();
         if (decl.getQualifiedName().equals(ownerFqn)) {
@@ -757,12 +1156,13 @@ public class ProjectReferenceUpdater {
     }
 
     private boolean isShadowedLocalOrParam(NameExpr ne, String name) {
-        Optional<com.github.javaparser.ast.body.CallableDeclaration> opt = ne.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class);
+        Optional<CallableDeclaration> opt = ne.findAncestor(CallableDeclaration.class);
         if (opt.isEmpty()) {
             return false;
         }
-        com.github.javaparser.ast.body.CallableDeclaration<?> c = opt.get();
-        return c.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(name)) || c.findAll(VariableDeclarator.class).stream().anyMatch(v -> v.getNameAsString().equals(name));
+        CallableDeclaration<?> c = opt.get();
+        return c.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(name))
+                || c.findAll(VariableDeclarator.class).stream().anyMatch(v -> v.getNameAsString().equals(name));
     }
 
     private boolean cuDeclaresType(CompilationUnit cu, String ownerFqn) {
@@ -808,7 +1208,9 @@ public class ProjectReferenceUpdater {
         if (entryOpt.isEmpty() || !entryOpt.get().getLabels().contains(ne)) {
             return false;
         }
-        Expression selector = entryOpt.get().findAncestor(SwitchStmt.class).map(SwitchStmt::getSelector).or(() -> entryOpt.get().findAncestor(SwitchExpr.class).map(SwitchExpr::getSelector)).orElse(null);
+        Expression selector = entryOpt.get().findAncestor(SwitchStmt.class).map(SwitchStmt::getSelector)
+                .or(() -> entryOpt.get().findAncestor(SwitchExpr.class).map(SwitchExpr::getSelector))
+                .orElse(null);
         if (selector == null) {
             return false;
         }
@@ -827,7 +1229,9 @@ public class ProjectReferenceUpdater {
         cu.getComment().ifPresent(comments::add);
         comments.addAll(cu.getAllContainedComments());
         for (Comment c : comments) {
-            if (!(c instanceof JavadocComment || c instanceof TraditionalJavadocComment || c instanceof MarkdownComment)) {
+            if (!(c instanceof JavadocComment
+                    || c instanceof TraditionalJavadocComment
+                    || c instanceof MarkdownComment)) {
                 continue;
             }
             String orig = c.getContent();
@@ -865,49 +1269,6 @@ public class ProjectReferenceUpdater {
         return value;
     }
 
-    private JavaParser createSolverParserSafe(Path projectRoot, ProjectWorkspace workspace) {
-        try {
-            return SymbolSolverSupport.createParserWithSymbolSolver(projectRoot, ast.getLanguageLevel(), workspace);
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    private CompilationUnit parseForTransform(Path file, String src, JavaParser solverParser) {
-        return (solverParser != null ? SymbolSolverSupport.parseQuietly(solverParser, src) : Optional.<CompilationUnit>empty()).orElseGet(() -> ast.parseCompilationUnit(src, file.toString()));
-    }
-
-    private boolean applyCuTransform(Path file, String src, ProjectWorkspace workspace, JavaParser solverParser, boolean preserveFormatting, Function<CompilationUnit, Boolean> mutator) {
-        if (preserveFormatting) {
-            try {
-                CompilationUnit lppCu = parseForTransform(file, src, solverParser);
-                LexicalPreservingPrinter.setup(lppCu);
-                if (!Boolean.TRUE.equals(mutator.apply(lppCu))) {
-                    return false;
-                }
-                String rendered = LexicalPreservingPrinter.print(lppCu);
-                CompilationUnit reparsed = ast.parseCompilationUnit(rendered, file + " (LPP verification)");
-                if (!printer.print(reparsed).equals(printer.print(lppCu))) {
-                    throw new IllegalStateException("LexicalPreservingPrinter output diverged from AST");
-                }
-                workspace.writeString(file, rendered);
-                return true;
-            } catch (RuntimeException ignored) {
-            }
-        }
-        CompilationUnit cu;
-        try {
-            cu = parseForTransform(file, src, solverParser);
-        } catch (RuntimeException ignored) {
-            return false;
-        }
-        if (!Boolean.TRUE.equals(mutator.apply(cu))) {
-            return false;
-        }
-        workspace.writeString(file, printer.print(cu));
-        return true;
-    }
-
     private void replaceCommentContent(Comment comment, String updatedContent) {
         Optional<Node> owner = comment.getCommentedNode();
         if (owner.isPresent()) {
@@ -925,20 +1286,40 @@ public class ProjectReferenceUpdater {
         target.setScope(replacement.getScope().map(ClassOrInterfaceType::clone).orElse(null));
     }
 
-    private boolean rewriteSubtreeTypes(Node origRoot, Node clonedRoot, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator) {
+    private boolean rewriteSubtreeTypes(
+            Node origRoot, Node clonedRoot, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator) {
         List<ClassOrInterfaceType> origCits = origRoot.findAll(ClassOrInterfaceType.class);
         List<ClassOrInterfaceType> clonedCits = clonedRoot.findAll(ClassOrInterfaceType.class);
+        if (origCits.isEmpty() || clonedCits.isEmpty()) {
+            return false;
+        }
         boolean changed = false;
-        int count = Math.min(origCits.size(), clonedCits.size());
-        for (int i = 0; i < count; i++) {
-            if (mutator.test(origCits.get(i), clonedCits.get(i))) {
+        if (origCits.size() == clonedCits.size()) {
+            for (int i = 0; i < origCits.size(); i++) {
+                if (mutator.test(origCits.get(i), clonedCits.get(i))) {
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+        for (int i = 0; i < clonedCits.size(); i++) {
+            ClassOrInterfaceType target = clonedCits.get(i);
+            String targetQName = qualifiedTypeNameWithoutArgs(target);
+            ClassOrInterfaceType origMatch = origCits.stream()
+                    .filter(o -> qualifiedTypeNameWithoutArgs(o).equals(targetQName))
+                    .findFirst()
+                    .orElse(origCits.get(Math.min(i, origCits.size() - 1)));
+            if (mutator.test(origMatch, target)) {
                 changed = true;
             }
         }
         return changed;
     }
 
-    private boolean rewriteClassTypeList(NodeList<ClassOrInterfaceType> list, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator, Set<Node> updatedSubtrees) {
+    private boolean rewriteClassTypeList(
+            NodeList<ClassOrInterfaceType> list,
+            BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator,
+            Set<Node> updatedSubtrees) {
         boolean changed = false;
         for (int i = 0; i < list.size(); i++) {
             ClassOrInterfaceType orig = list.get(i);
@@ -953,7 +1334,10 @@ public class ProjectReferenceUpdater {
         return changed;
     }
 
-    private boolean rewriteReferenceTypeList(NodeList<ReferenceType> list, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator, Set<Node> updatedSubtrees) {
+    private boolean rewriteReferenceTypeList(
+            NodeList<ReferenceType> list,
+            BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator,
+            Set<Node> updatedSubtrees) {
         boolean changed = false;
         for (int i = 0; i < list.size(); i++) {
             ReferenceType orig = list.get(i);
@@ -968,7 +1352,10 @@ public class ProjectReferenceUpdater {
         return changed;
     }
 
-    private Optional<NodeList<com.github.javaparser.ast.type.Type>> rewriteTypeArgumentList(NodeList<com.github.javaparser.ast.type.Type> origArgs, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator, Set<Node> updatedSubtrees) {
+    private Optional<NodeList<com.github.javaparser.ast.type.Type>> rewriteTypeArgumentList(
+            NodeList<com.github.javaparser.ast.type.Type> origArgs,
+            BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator,
+            Set<Node> updatedSubtrees) {
         NodeList<com.github.javaparser.ast.type.Type> newArgs = new NodeList<>();
         boolean argsChanged = false;
         for (com.github.javaparser.ast.type.Type origArg : origArgs) {
@@ -996,9 +1383,11 @@ public class ProjectReferenceUpdater {
         return false;
     }
 
-    private boolean rewriteClassOrInterfaceTypes(CompilationUnit cu, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator) {
+    private boolean rewriteClassOrInterfaceTypes(
+            CompilationUnit cu, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator) {
         boolean changed = false;
         Set<Node> updatedSubtrees = Collections.newSetFromMap(new IdentityHashMap<>());
+
         for (VariableDeclarator vd : cu.findAll(VariableDeclarator.class)) {
             com.github.javaparser.ast.type.Type orig = vd.getType();
             com.github.javaparser.ast.type.Type clone = orig.clone();
@@ -1009,6 +1398,7 @@ public class ProjectReferenceUpdater {
                 changed = true;
             }
         }
+
         for (Parameter p : cu.findAll(Parameter.class)) {
             if (p.getParentNode().orElse(null) instanceof CatchClause) {
                 continue;
@@ -1022,6 +1412,23 @@ public class ProjectReferenceUpdater {
                 changed = true;
             }
         }
+
+        for (CatchClause cc : cu.findAll(CatchClause.class)) {
+            Parameter p = cc.getParameter();
+            com.github.javaparser.ast.type.Type orig = p.getType();
+            com.github.javaparser.ast.type.Type clone = orig.clone();
+            if (rewriteSubtreeTypes(orig, clone, mutator)) {
+                Statement parsedTry = ast.parseStatement("try {} catch (" + clone + " __e) {}");
+                if (parsedTry instanceof TryStmt ts && !ts.getCatchClauses().isEmpty()) {
+                    com.github.javaparser.ast.type.Type parsedType =
+                            ts.getCatchClauses().get(0).getParameter().getType().clone();
+                    p.setType(parsedType);
+                    updatedSubtrees.add(parsedType);
+                    changed = true;
+                }
+            }
+        }
+
         for (MethodDeclaration md : cu.findAll(MethodDeclaration.class)) {
             com.github.javaparser.ast.type.Type orig = md.getType();
             com.github.javaparser.ast.type.Type clone = orig.clone();
@@ -1033,9 +1440,11 @@ public class ProjectReferenceUpdater {
             }
             changed |= rewriteReferenceTypeList(md.getThrownExceptions(), mutator, updatedSubtrees);
         }
+
         for (ConstructorDeclaration cd : cu.findAll(ConstructorDeclaration.class)) {
             changed |= rewriteReferenceTypeList(cd.getThrownExceptions(), mutator, updatedSubtrees);
         }
+
         for (AnnotationMemberDeclaration amd : cu.findAll(AnnotationMemberDeclaration.class)) {
             com.github.javaparser.ast.type.Type orig = amd.getType();
             com.github.javaparser.ast.type.Type clone = orig.clone();
@@ -1046,20 +1455,25 @@ public class ProjectReferenceUpdater {
                 changed = true;
             }
         }
+
         for (ClassOrInterfaceDeclaration cid : cu.findAll(ClassOrInterfaceDeclaration.class)) {
             changed |= rewriteClassTypeList(cid.getExtendedTypes(), mutator, updatedSubtrees);
             changed |= rewriteClassTypeList(cid.getImplementedTypes(), mutator, updatedSubtrees);
             changed |= rewriteClassTypeList(cid.getPermittedTypes(), mutator, updatedSubtrees);
         }
+
         for (RecordDeclaration rd : cu.findAll(RecordDeclaration.class)) {
             changed |= rewriteClassTypeList(rd.getImplementedTypes(), mutator, updatedSubtrees);
         }
+
         for (EnumDeclaration ed : cu.findAll(EnumDeclaration.class)) {
             changed |= rewriteClassTypeList(ed.getImplementedTypes(), mutator, updatedSubtrees);
         }
+
         for (TypeParameter tp : cu.findAll(TypeParameter.class)) {
             changed |= rewriteClassTypeList(tp.getTypeBound(), mutator, updatedSubtrees);
         }
+
         for (CastExpr cast : cu.findAll(CastExpr.class)) {
             com.github.javaparser.ast.type.Type orig = cast.getType();
             com.github.javaparser.ast.type.Type clone = orig.clone();
@@ -1070,26 +1484,34 @@ public class ProjectReferenceUpdater {
                 changed = true;
             }
         }
+
         for (MethodCallExpr mce : cu.findAll(MethodCallExpr.class)) {
             if (mce.getTypeArguments().isPresent()) {
-                Optional<NodeList<com.github.javaparser.ast.type.Type>> updated = rewriteTypeArgumentList(mce.getTypeArguments().get(), mutator, updatedSubtrees);
+                Optional<NodeList<com.github.javaparser.ast.type.Type>> updated =
+                        rewriteTypeArgumentList(mce.getTypeArguments().get(), mutator, updatedSubtrees);
                 if (updated.isPresent()) {
                     mce.setTypeArguments(updated.get());
                     changed = true;
                 }
             }
         }
+
         for (ExplicitConstructorInvocationStmt ecis : cu.findAll(ExplicitConstructorInvocationStmt.class)) {
             if (ecis.getTypeArguments().isPresent()) {
-                Optional<NodeList<com.github.javaparser.ast.type.Type>> updated = rewriteTypeArgumentList(ecis.getTypeArguments().get(), mutator, updatedSubtrees);
+                Optional<NodeList<com.github.javaparser.ast.type.Type>> updated =
+                        rewriteTypeArgumentList(ecis.getTypeArguments().get(), mutator, updatedSubtrees);
                 if (updated.isPresent()) {
                     ecis.setTypeArguments(updated.get());
                     changed = true;
                 }
             }
         }
+
         for (Expression expr : new ArrayList<>(cu.findAll(Expression.class))) {
-            if (!(expr instanceof ObjectCreationExpr || expr instanceof ArrayCreationExpr || expr instanceof ClassExpr || expr instanceof MethodReferenceExpr)) {
+            if (!(expr instanceof ObjectCreationExpr
+                    || expr instanceof ArrayCreationExpr
+                    || expr instanceof ClassExpr
+                    || expr instanceof MethodReferenceExpr)) {
                 continue;
             }
             if (expr.findAncestor(CompilationUnit.class).isEmpty() || isInsideAnySubtree(expr, updatedSubtrees)) {
@@ -1103,6 +1525,31 @@ public class ProjectReferenceUpdater {
                 changed = true;
             }
         }
+
+        for (SwitchEntry entry : cu.findAll(SwitchEntry.class)) {
+            NodeList<Expression> labels = entry.getLabels();
+            for (int i = 0; i < labels.size(); i++) {
+                Expression origLabel = labels.get(i);
+                if (!(origLabel instanceof PatternExpr)) {
+                    continue;
+                }
+                Expression cloneLabel = origLabel.clone();
+                if (rewriteSubtreeTypes(origLabel, cloneLabel, mutator)) {
+                    String guardClause = entry.getGuard().map(g -> " when " + g).orElse("");
+                    Statement parsedSwitch = ast.parseStatement(
+                            "switch (__x) { case " + cloneLabel + guardClause + " -> {} }");
+                    if (parsedSwitch instanceof SwitchStmt ss
+                            && !ss.getEntries().isEmpty()
+                            && !ss.getEntry(0).getLabels().isEmpty()) {
+                        Expression parsedLabel = ss.getEntry(0).getLabels().get(0).clone();
+                        labels.set(i, parsedLabel);
+                        updatedSubtrees.add(parsedLabel);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
         for (ClassOrInterfaceType t : new ArrayList<>(cu.findAll(ClassOrInterfaceType.class))) {
             if (t.findAncestor(CompilationUnit.class).isEmpty() || isInsideAnySubtree(t, updatedSubtrees)) {
                 continue;
@@ -1111,6 +1558,7 @@ public class ProjectReferenceUpdater {
                 changed = true;
             }
         }
+
         return changed;
     }
 
@@ -1134,12 +1582,17 @@ public class ProjectReferenceUpdater {
     }
 
     private boolean cuImportsOrSamePackage(CompilationUnit cu, String ownerFqn) {
-        String ownerPkg = packageOf(ownerFqn);
+        FqnParts parts = splitFqn(ownerFqn);
         String currentPkg = cu.getPackageDeclaration().map(PackageDeclaration::getNameAsString).orElse("");
-        if (currentPkg.equals(ownerPkg)) {
+        if (currentPkg.equals(parts.packageName())) {
             return true;
         }
-        return cu.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isModule() && ((!i.isAsterisk() && i.getNameAsString().equals(ownerFqn)) || (i.isAsterisk() && i.getNameAsString().equals(ownerPkg))));
+        return cu.getImports().stream().anyMatch(i -> !i.isStatic() && !i.isModule() && (
+                (!i.isAsterisk() && i.getNameAsString().equals(ownerFqn))
+                        || (i.isAsterisk() && i.getNameAsString().equals(parts.packageName()))
+                        || (!parts.enclosingFqn().isEmpty() && !i.isAsterisk()
+                        && i.getNameAsString().equals(parts.enclosingFqn()))
+        ));
     }
 
     private boolean isInsideTypeOrSubtype(Node node, String ownerFqn) {
@@ -1152,7 +1605,8 @@ public class ProjectReferenceUpdater {
         return encFqn.equals(ownerFqn) || isSubtypeOf(td, ownerFqn);
     }
 
-    private boolean scopeMatchesOwner(Expression scope, CompilationUnit cu, String ownerFqn, String ownerSimple, boolean insideOwnerCu) {
+    private boolean scopeMatchesOwner(
+            Expression scope, CompilationUnit cu, String ownerFqn, String ownerSimple, boolean insideOwnerCu) {
         if (scope instanceof TypeExpr te) {
             try {
                 if (isResolvedTypeOrSubtype(te.getType().resolve(), ownerFqn)) {
@@ -1173,7 +1627,8 @@ public class ProjectReferenceUpdater {
         if ("super".equals(sc) && isInsideTypeOrSubtype(scope, ownerFqn)) {
             return true;
         }
-        if (sc.equals(ownerSimple)) {
+        FqnParts parts = splitFqn(ownerFqn);
+        if (sc.equals(ownerSimple) || (!parts.enclosingFqn().isEmpty() && sc.equals(parts.typeChain()))) {
             return insideOwnerCu || cuImportsOrSamePackage(cu, ownerFqn);
         }
         return false;

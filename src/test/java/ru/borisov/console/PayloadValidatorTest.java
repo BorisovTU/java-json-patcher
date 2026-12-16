@@ -179,4 +179,35 @@ class PayloadValidatorTest {
         pkgPreserve.payload = Map.of("preserveFormatting", true, "javadoc", "Updated");
         assertDoesNotThrow(() -> validator.validate(pkgPreserve, "pkg-preserve"));
     }
+
+    @Test
+    void shouldAcceptPreserveFormattingForFileOpsAndJavaPackageAndRejectOnNonJavaFiles() {
+        ChangeOperation fileMove = new ChangeOperation();
+        fileMove.action = ActionType.MODIFY;
+        fileMove.targetType = TargetType.FILE_MOVE;
+        fileMove.filePath = "src/main/java/a/A.java";
+        fileMove.payload = Map.of("destination", "src/main/java/b/A.java", "preserveFormatting", true);
+        assertDoesNotThrow(() -> validator.validate(fileMove, "file-move"));
+
+        ChangeOperation fileCopy = new ChangeOperation();
+        fileCopy.action = ActionType.CREATE;
+        fileCopy.targetType = TargetType.FILE_COPY;
+        fileCopy.filePath = "src/main/java/a/A.java";
+        fileCopy.payload = Map.of("destination", "src/main/java/b/ACopy.java", "preserveFormatting", true);
+        assertDoesNotThrow(() -> validator.validate(fileCopy, "file-copy"));
+
+        ChangeOperation pkgMove = new ChangeOperation();
+        pkgMove.action = ActionType.MODIFY;
+        pkgMove.targetType = TargetType.JAVA_PACKAGE;
+        pkgMove.filePath = "src/main/java/a";
+        pkgMove.payload = Map.of("oldPackage", "a", "newPackage", "b", "preserveFormatting", true);
+        assertDoesNotThrow(() -> validator.validate(pkgMove, "pkg-move"));
+
+        ChangeOperation sqlWithPreserve = new ChangeOperation();
+        sqlWithPreserve.action = ActionType.MODIFY;
+        sqlWithPreserve.targetType = TargetType.SQL_FILE;
+        sqlWithPreserve.filePath = "V1.sql";
+        sqlWithPreserve.payload = Map.of("append", "SELECT 1;", "preserveFormatting", true);
+        assertThrows(IllegalArgumentException.class, () -> validator.validate(sqlWithPreserve, "sql-preserve"));
+    }
 }
