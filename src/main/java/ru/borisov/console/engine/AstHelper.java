@@ -23,7 +23,6 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.ast.type.TypeParameter;
 import ru.borisov.console.model.PatchModels;
-
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,15 +31,19 @@ import java.util.stream.Collectors;
 public class AstHelper {
 
     private static final Pattern FQN_PREFIX = Pattern.compile("(?<![\\w$])([a-z_][a-zA-Z0-9_]*\\.)+([A-Z][\\w$]*)");
-    private static final Pattern JAVADOC_TYPE_REF = Pattern.compile(
-            "(?:@throws|@exception|@see)\\s+([A-Za-z_][\\w$]*)|\\{@(?:link|linkplain|value)\\s+#?([A-Za-z_][\\w$]*)");
-    private static final Pattern MARKDOWN_LINK_REF = Pattern.compile(
-            "\\[(?:[^\\]]*\\]\\[)?\\s*(?:[a-z_][a-zA-Z0-9_]*\\.)*([A-Z][\\w$]*(?:\\.[A-Z][\\w$]*)*)(?:#[^\\]\\s]*)?\\s*]");
+
+    private static final Pattern JAVADOC_TYPE_REF = Pattern.compile("(?:@throws|@exception|@see)\\s+([A-Za-z_][\\w$]*)|\\{@(?:link|linkplain|value)\\s+#?([A-Za-z_][\\w$]*)");
+
+    private static final Pattern MARKDOWN_LINK_REF = Pattern.compile("\\[(?:[^\\]]*\\]\\[)?\\s*(?:[a-z_][a-zA-Z0-9_]*\\.)*([A-Z][\\w$]*(?:\\.[A-Z][\\w$]*)*)(?:#[^\\]\\s]*)?\\s*]");
 
     private final JavaParser javaParser;
+
     private final ObjectMapper objectMapper;
 
+    private final ParserConfiguration.LanguageLevel languageLevel;
+
     public AstHelper(ParserConfiguration.LanguageLevel languageLevel, ObjectMapper objectMapper) {
+        this.languageLevel = languageLevel;
         ParserConfiguration config = new ParserConfiguration().setLanguageLevel(languageLevel);
         config.setTabSize(1);
         this.javaParser = new JavaParser(config);
@@ -51,22 +54,26 @@ public class AstHelper {
         return javaParser;
     }
 
+    public ParserConfiguration.LanguageLevel getLanguageLevel() {
+        return languageLevel;
+    }
+
     public <T> T convertPayload(Map<String, Object> payload, Class<T> clazz) {
         return objectMapper.convertValue(payload == null ? Map.of() : payload, clazz);
     }
 
     public <T> List<T> convertList(Object raw, Class<T> elementClass) {
-        if (raw == null) return List.of();
+        if (raw == null)
+            return List.of();
         if (raw instanceof List<?> list) {
-            return list.stream()
-                    .map(item -> objectMapper.convertValue(item, elementClass))
-                    .toList();
+            return list.stream().map(item -> objectMapper.convertValue(item, elementClass)).toList();
         }
         throw new IllegalArgumentException("Expected list, got: " + raw.getClass().getSimpleName());
     }
 
     public List<String> asStringList(Object raw) {
-        if (raw == null) return List.of();
+        if (raw == null)
+            return List.of();
         if (raw instanceof List<?> list) {
             return list.stream().map(String::valueOf).toList();
         }
@@ -78,19 +85,24 @@ public class AstHelper {
     }
 
     public Boolean asBoolean(Object raw) {
-        if (raw == null) return null;
-        if (raw instanceof Boolean b) return b;
+        if (raw == null)
+            return null;
+        if (raw instanceof Boolean b)
+            return b;
         return Boolean.parseBoolean(String.valueOf(raw));
     }
 
     public Integer asInteger(Object raw) {
-        if (raw == null) return null;
-        if (raw instanceof Number n) return n.intValue();
+        if (raw == null)
+            return null;
+        if (raw instanceof Number n)
+            return n.intValue();
         return Integer.parseInt(String.valueOf(raw).trim());
     }
 
     public List<PatchModels.ImportSpec> parseImportSpecs(Object raw) {
-        if (raw == null) return List.of();
+        if (raw == null)
+            return List.of();
         if (!(raw instanceof List<?> list)) {
             throw new IllegalArgumentException("Expected list for imports");
         }
@@ -228,16 +240,13 @@ public class AstHelper {
         node.setModifiers(list);
     }
 
-    public <N extends NodeWithModifiers<?>> void updateModifiers(
-            N node, List<String> fullReplace, List<String> add, List<String> remove) {
+    public <N extends NodeWithModifiers<?>> void updateModifiers(N node, List<String> fullReplace, List<String> add, List<String> remove) {
         if (fullReplace != null) {
             setModifiers(node, fullReplace);
             return;
         }
         if (remove != null) {
-            Set<Modifier.Keyword> toRemove = remove.stream()
-                    .map(this::parseModifier)
-                    .collect(Collectors.toSet());
+            Set<Modifier.Keyword> toRemove = remove.stream().map(this::parseModifier).collect(Collectors.toSet());
             node.getModifiers().removeIf(m -> toRemove.contains(m.getKeyword()));
         }
         if (add != null) {
@@ -258,8 +267,7 @@ public class AstHelper {
         }
     }
 
-    public <N extends NodeWithAnnotations<?>> void updateAnnotations(
-            N node, List<String> fullReplace, List<String> add, List<String> remove) {
+    public <N extends NodeWithAnnotations<?>> void updateAnnotations(N node, List<String> fullReplace, List<String> add, List<String> remove) {
         if (fullReplace != null) {
             setAnnotations(node, fullReplace);
             return;
@@ -279,8 +287,7 @@ public class AstHelper {
         if (add != null) {
             for (String ann : add) {
                 AnnotationExpr parsed = parseAnnotation(ann);
-                boolean exists = node.getAnnotations().stream()
-                        .anyMatch(a -> a.toString().equals(parsed.toString()));
+                boolean exists = node.getAnnotations().stream().anyMatch(a -> a.toString().equals(parsed.toString()));
                 if (!exists) {
                     node.getAnnotations().add(parsed);
                 }
@@ -306,7 +313,8 @@ public class AstHelper {
         String[] lines = text.replace("\r\n", "\n").split("\n", -1);
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < lines.length; i++) {
-            if (i > 0) sb.append("\n");
+            if (i > 0)
+                sb.append("\n");
             String line = lines[i];
             String trimmed = line.stripLeading();
             if (trimmed.startsWith("///")) {
@@ -366,9 +374,7 @@ public class AstHelper {
             }
         }
         if (spec.classBody != null && !spec.classBody.isBlank()) {
-            String dummy = "class __Dummy__ " + (spec.classBody.trim().startsWith("{")
-                    ? spec.classBody
-                    : "{\n" + spec.classBody + "\n}");
+            String dummy = "class __Dummy__ " + (spec.classBody.trim().startsWith("{") ? spec.classBody : "{\n" + spec.classBody + "\n}");
             CompilationUnit dummyCu = parseCompilationUnit(dummy, "__Dummy__");
             ClassOrInterfaceDeclaration dummyClass = dummyCu.getClassByName("__Dummy__").orElseThrow();
             ec.getClassBody().addAll(dummyClass.getMembers());
@@ -380,9 +386,7 @@ public class AstHelper {
     }
 
     public String callableSignature(CallableDeclaration<?> callable) {
-        String params = callable.getParameters().stream()
-                .map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : ""))
-                .collect(Collectors.joining(", "));
+        String params = callable.getParameters().stream().map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : "")).collect(Collectors.joining(", "));
         return callable.getNameAsString() + "(" + params + ")";
     }
 
@@ -416,9 +420,7 @@ public class AstHelper {
     }
 
     private String paramsSignature(CallableDeclaration<?> callable) {
-        return "(" + callable.getParameters().stream()
-                .map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : ""))
-                .collect(Collectors.joining(",")) + ")";
+        return "(" + callable.getParameters().stream().map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : "")).collect(Collectors.joining(",")) + ")";
     }
 
     private String stripInitPrefix(CallableDeclaration<?> callable, String normSig) {
@@ -438,65 +440,45 @@ public class AstHelper {
 
     public void validateJavaTypeConstraints(TypeDeclaration<?> typeDecl) {
         if (typeDecl.isTopLevelType()) {
-            if (typeDecl.hasModifier(Modifier.Keyword.PRIVATE)
-                    || typeDecl.hasModifier(Modifier.Keyword.PROTECTED)
-                    || typeDecl.hasModifier(Modifier.Keyword.STATIC)) {
-                throw new IllegalArgumentException(
-                        "Top-level type '" + typeDecl.getNameAsString() + "' cannot be private, protected or static");
+            if (typeDecl.hasModifier(Modifier.Keyword.PRIVATE) || typeDecl.hasModifier(Modifier.Keyword.PROTECTED) || typeDecl.hasModifier(Modifier.Keyword.STATIC)) {
+                throw new IllegalArgumentException("Top-level type '" + typeDecl.getNameAsString() + "' cannot be private, protected or static");
             }
         }
-
         if (typeDecl instanceof RecordDeclaration rd) {
-            if (rd.hasModifier(Modifier.Keyword.ABSTRACT)
-                    || rd.hasModifier(Modifier.Keyword.SEALED)
-                    || rd.hasModifier(Modifier.Keyword.NON_SEALED)) {
+            if (rd.hasModifier(Modifier.Keyword.ABSTRACT) || rd.hasModifier(Modifier.Keyword.SEALED) || rd.hasModifier(Modifier.Keyword.NON_SEALED)) {
                 throw new IllegalArgumentException("Java record cannot be abstract, sealed or non-sealed");
             }
             boolean hasCompact = false;
             boolean hasExplicitCanonical = false;
-            String expectedParams = normalizeSig(rd.getParameters().stream()
-                    .map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : ""))
-                    .collect(Collectors.joining(",")));
+            String expectedParams = normalizeSig(rd.getParameters().stream().map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : "")).collect(Collectors.joining(",")));
             for (BodyDeclaration<?> member : rd.getMembers()) {
                 if (member instanceof FieldDeclaration fd && !fd.isStatic()) {
-                    throw new IllegalArgumentException(
-                            "Java record cannot declare instance fields in its body; use JAVA_RECORD_COMPONENT instead");
+                    throw new IllegalArgumentException("Java record cannot declare instance fields in its body; use JAVA_RECORD_COMPONENT instead");
                 }
                 if (member instanceof CompactConstructorDeclaration) {
                     hasCompact = true;
                 } else if (member instanceof ConstructorDeclaration cd) {
-                    String actualParams = normalizeSig(cd.getParameters().stream()
-                            .map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : ""))
-                            .collect(Collectors.joining(",")));
+                    String actualParams = normalizeSig(cd.getParameters().stream().map(p -> p.getType().asString() + (p.isVarArgs() ? "..." : "")).collect(Collectors.joining(",")));
                     if (actualParams.equals(expectedParams)) {
                         hasExplicitCanonical = true;
                     }
                 }
             }
             if (hasCompact && hasExplicitCanonical) {
-                throw new IllegalArgumentException(
-                        "Java record cannot have both a compact constructor and an explicit canonical constructor");
+                throw new IllegalArgumentException("Java record cannot have both a compact constructor and an explicit canonical constructor");
             }
         } else if (typeDecl instanceof EnumDeclaration ed) {
-            if (ed.hasModifier(Modifier.Keyword.SEALED)
-                    || ed.hasModifier(Modifier.Keyword.NON_SEALED)
-                    || ed.hasModifier(Modifier.Keyword.ABSTRACT)
-                    || ed.hasModifier(Modifier.Keyword.FINAL)) {
-                throw new IllegalArgumentException(
-                        "Java enum cannot be abstract, final, sealed or non-sealed");
+            if (ed.hasModifier(Modifier.Keyword.SEALED) || ed.hasModifier(Modifier.Keyword.NON_SEALED) || ed.hasModifier(Modifier.Keyword.ABSTRACT) || ed.hasModifier(Modifier.Keyword.FINAL)) {
+                throw new IllegalArgumentException("Java enum cannot be abstract, final, sealed or non-sealed");
             }
             for (BodyDeclaration<?> member : ed.getMembers()) {
-                if (member instanceof ConstructorDeclaration cd
-                        && (cd.isPublic() || cd.isProtected())) {
+                if (member instanceof ConstructorDeclaration cd && (cd.isPublic() || cd.isProtected())) {
                     throw new IllegalArgumentException("Java enum constructor cannot be public or protected");
                 }
             }
         } else if (typeDecl instanceof AnnotationDeclaration ad) {
-            if (ad.hasModifier(Modifier.Keyword.FINAL)
-                    || ad.hasModifier(Modifier.Keyword.SEALED)
-                    || ad.hasModifier(Modifier.Keyword.NON_SEALED)) {
-                throw new IllegalArgumentException(
-                        "Java @interface '" + ad.getNameAsString() + "' cannot be final, sealed or non-sealed");
+            if (ad.hasModifier(Modifier.Keyword.FINAL) || ad.hasModifier(Modifier.Keyword.SEALED) || ad.hasModifier(Modifier.Keyword.NON_SEALED)) {
+                throw new IllegalArgumentException("Java @interface '" + ad.getNameAsString() + "' cannot be final, sealed or non-sealed");
             }
             for (BodyDeclaration<?> member : ad.getMembers()) {
                 if (member instanceof ConstructorDeclaration || member instanceof CompactConstructorDeclaration) {
@@ -506,8 +488,7 @@ public class AstHelper {
                     throw new IllegalArgumentException("Java @interface cannot declare initializer blocks");
                 }
                 if (member instanceof MethodDeclaration) {
-                    throw new IllegalArgumentException(
-                            "Java @interface cannot declare regular methods; use JAVA_ANNOTATION_MEMBER");
+                    throw new IllegalArgumentException("Java @interface cannot declare regular methods; use JAVA_ANNOTATION_MEMBER");
                 }
                 if (member instanceof FieldDeclaration fd && (fd.isPrivate() || fd.isProtected())) {
                     throw new IllegalArgumentException("Java @interface field cannot be private or protected");
@@ -516,24 +497,15 @@ public class AstHelper {
                     throw new IllegalArgumentException("Java @interface nested type cannot be private or protected");
                 }
                 if (member instanceof AnnotationMemberDeclaration amd) {
-                    if (amd.hasModifier(Modifier.Keyword.PRIVATE)
-                            || amd.hasModifier(Modifier.Keyword.PROTECTED)
-                            || amd.hasModifier(Modifier.Keyword.STATIC)
-                            || amd.hasModifier(Modifier.Keyword.FINAL)
-                            || amd.hasModifier(Modifier.Keyword.NATIVE)
-                            || amd.hasModifier(Modifier.Keyword.SYNCHRONIZED)
-                            || amd.hasModifier(Modifier.Keyword.STRICTFP)
-                            || amd.hasModifier(Modifier.Keyword.DEFAULT)) {
-                        throw new IllegalArgumentException(
-                                "Invalid modifier on @interface member '" + amd.getNameAsString() + "'");
+                    if (amd.hasModifier(Modifier.Keyword.PRIVATE) || amd.hasModifier(Modifier.Keyword.PROTECTED) || amd.hasModifier(Modifier.Keyword.STATIC) || amd.hasModifier(Modifier.Keyword.FINAL) || amd.hasModifier(Modifier.Keyword.NATIVE) || amd.hasModifier(Modifier.Keyword.SYNCHRONIZED) || amd.hasModifier(Modifier.Keyword.STRICTFP) || amd.hasModifier(Modifier.Keyword.DEFAULT)) {
+                        throw new IllegalArgumentException("Invalid modifier on @interface member '" + amd.getNameAsString() + "'");
                     }
                 }
             }
         } else if (typeDecl instanceof ClassOrInterfaceDeclaration coi) {
             if (coi.isInterface()) {
                 if (!coi.getImplementedTypes().isEmpty()) {
-                    throw new IllegalArgumentException(
-                            "Java interface cannot have 'implements' clause (use 'extends')");
+                    throw new IllegalArgumentException("Java interface cannot have 'implements' clause (use 'extends')");
                 }
                 if (coi.hasModifier(Modifier.Keyword.FINAL)) {
                     throw new IllegalArgumentException("Java interface cannot be 'final'");
@@ -551,22 +523,15 @@ public class AstHelper {
                     if (member instanceof InitializerDeclaration) {
                         throw new IllegalArgumentException("Java interface cannot declare initializer blocks");
                     }
-                    if (member instanceof FieldDeclaration fd
-                            && (fd.isPrivate() || fd.isProtected())) {
+                    if (member instanceof FieldDeclaration fd && (fd.isPrivate() || fd.isProtected())) {
                         throw new IllegalArgumentException("Java interface field cannot be private or protected");
                     }
-                    if (member instanceof TypeDeclaration<?> nested
-                            && (nested.isPrivate() || nested.isProtected())) {
+                    if (member instanceof TypeDeclaration<?> nested && (nested.isPrivate() || nested.isProtected())) {
                         throw new IllegalArgumentException("Java interface nested type cannot be private or protected");
                     }
                     if (member instanceof MethodDeclaration md) {
-                        if (md.hasModifier(Modifier.Keyword.FINAL)
-                                || md.hasModifier(Modifier.Keyword.SYNCHRONIZED)
-                                || md.hasModifier(Modifier.Keyword.NATIVE)
-                                || md.hasModifier(Modifier.Keyword.STRICTFP)
-                                || md.isProtected()) {
-                            throw new IllegalArgumentException(
-                                    "Invalid modifier on interface method '" + md.getNameAsString() + "'");
+                        if (md.hasModifier(Modifier.Keyword.FINAL) || md.hasModifier(Modifier.Keyword.SYNCHRONIZED) || md.hasModifier(Modifier.Keyword.NATIVE) || md.hasModifier(Modifier.Keyword.STRICTFP) || md.isProtected()) {
+                            throw new IllegalArgumentException("Invalid modifier on interface method '" + md.getNameAsString() + "'");
                         }
                     }
                 }
@@ -589,20 +554,14 @@ public class AstHelper {
                 for (BodyDeclaration<?> member : coi.getMembers()) {
                     if (member instanceof MethodDeclaration md) {
                         if (md.hasModifier(Modifier.Keyword.DEFAULT)) {
-                            throw new IllegalArgumentException(
-                                    "Class method '" + md.getNameAsString() + "' cannot have 'default' modifier");
+                            throw new IllegalArgumentException("Class method '" + md.getNameAsString() + "' cannot have 'default' modifier");
                         }
                         if (md.isAbstract()) {
                             if (!coi.isAbstract()) {
-                                throw new IllegalArgumentException(
-                                        "Abstract method '" + md.getNameAsString()
-                                                + "' is not allowed in non-abstract class '" + coi.getNameAsString() + "'");
+                                throw new IllegalArgumentException("Abstract method '" + md.getNameAsString() + "' is not allowed in non-abstract class '" + coi.getNameAsString() + "'");
                             }
-                            if (md.isFinal() || md.isStatic() || md.isPrivate()
-                                    || md.isSynchronized() || md.isNative()) {
-                                throw new IllegalArgumentException(
-                                        "Abstract method '" + md.getNameAsString()
-                                                + "' cannot be final, static, private, synchronized or native");
+                            if (md.isFinal() || md.isStatic() || md.isPrivate() || md.isSynchronized() || md.isNative()) {
+                                throw new IllegalArgumentException("Abstract method '" + md.getNameAsString() + "' cannot be final, static, private, synchronized or native");
                             }
                         }
                     }
@@ -642,8 +601,7 @@ public class AstHelper {
         int start = m.start();
         int end = m.end();
         if (m.find()) {
-            throw new IllegalArgumentException(
-                    "Ambiguous replacement (mustMatchOnce=true), multiple matches found for: " + r.find);
+            throw new IllegalArgumentException("Ambiguous replacement (mustMatchOnce=true), multiple matches found for: " + r.find);
         }
         if (r.regex) {
             return p.matcher(source).replaceFirst(r.replace);
@@ -661,20 +619,15 @@ public class AstHelper {
         while (m.find()) {
             count++;
             if (count == r.occurrence) {
-                String replacement = r.regex
-                        ? resolveRegexReplacement(m, r.replace)
-                        : r.replace;
+                String replacement = r.regex ? resolveRegexReplacement(m, r.replace) : r.replace;
                 return source.substring(0, m.start()) + replacement + source.substring(m.end());
             }
         }
-        throw new IllegalArgumentException(
-                "Occurrence #" + r.occurrence + " not found (found " + count + ") for: " + r.find);
+        throw new IllegalArgumentException("Occurrence #" + r.occurrence + " not found (found " + count + ") for: " + r.find);
     }
 
     private String resolveRegexReplacement(Matcher matched, String replaceTemplate) {
-        return Pattern.compile(matched.pattern().pattern(), matched.pattern().flags())
-                .matcher(matched.group())
-                .replaceFirst(replaceTemplate);
+        return Pattern.compile(matched.pattern().pattern(), matched.pattern().flags()).matcher(matched.group()).replaceFirst(replaceTemplate);
     }
 
     public void removeUnusedImports(CompilationUnit cu) {
@@ -694,7 +647,6 @@ public class AstHelper {
         cu.getPackageDeclaration().ifPresent(roots::add);
         roots.addAll(cu.getTypes());
         cu.getModule().ifPresent(roots::add);
-
         for (Node root : roots) {
             root.findAll(ClassOrInterfaceType.class).forEach(t -> ids.add(t.getNameAsString()));
             root.findAll(AnnotationExpr.class).forEach(a -> collectNameSegments(a.getName(), ids));
@@ -719,16 +671,16 @@ public class AstHelper {
     }
 
     private void collectCommentTypeRefs(Comment comment, Set<String> ids) {
-        if (!(comment instanceof JavadocComment
-                || comment instanceof MarkdownComment
-                || comment instanceof TraditionalJavadocComment)) {
+        if (!(comment instanceof JavadocComment || comment instanceof MarkdownComment || comment instanceof TraditionalJavadocComment)) {
             return;
         }
         String content = comment.getContent();
         Matcher m = JAVADOC_TYPE_REF.matcher(content);
         while (m.find()) {
-            if (m.group(1) != null) ids.add(m.group(1));
-            if (m.group(2) != null) ids.add(m.group(2));
+            if (m.group(1) != null)
+                ids.add(m.group(1));
+            if (m.group(2) != null)
+                ids.add(m.group(2));
         }
         if (comment instanceof MarkdownComment) {
             Matcher md = MARKDOWN_LINK_REF.matcher(content);
@@ -749,9 +701,7 @@ public class AstHelper {
         if (result.isSuccessful() && result.getResult().isPresent()) {
             return result.getResult().get();
         }
-        String problems = result.getProblems().stream()
-                .map(Object::toString)
-                .collect(Collectors.joining("; "));
+        String problems = result.getProblems().stream().map(Object::toString).collect(Collectors.joining("; "));
         throw new IllegalArgumentException("Failed to parse " + context + ": " + problems);
     }
 }

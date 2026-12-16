@@ -33,7 +33,6 @@ import ru.borisov.console.model.PatchModels.ChangeOperation;
 import ru.borisov.console.model.PatchModels.StatementAction;
 import ru.borisov.console.model.PatchModels.StatementPatchSpec;
 import ru.borisov.console.model.PatchModels.TargetSpec;
-
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -43,16 +42,16 @@ import java.util.Objects;
 public class JavaStatementProcessor {
 
     private final AstHelper ast;
+
     private final JavaPatchProcessor javaPatchProcessor;
+
     private final DefaultPrettyPrinter printer;
 
     public JavaStatementProcessor(AstHelper ast, JavaPatchProcessor javaPatchProcessor) {
         this.ast = ast;
         this.javaPatchProcessor = javaPatchProcessor;
         DefaultPrinterConfiguration cfg = new DefaultPrinterConfiguration();
-        cfg.addOption(new DefaultConfigurationOption(
-                DefaultPrinterConfiguration.ConfigOption.INDENTATION,
-                new Indentation(Indentation.IndentType.SPACES, 4)));
+        cfg.addOption(new DefaultConfigurationOption(DefaultPrinterConfiguration.ConfigOption.INDENTATION, new Indentation(Indentation.IndentType.SPACES, 4)));
         this.printer = new DefaultPrettyPrinter(cfg);
     }
 
@@ -66,11 +65,9 @@ public class JavaStatementProcessor {
         if (spec.operation == null) {
             throw new IllegalArgumentException("JAVA_STATEMENT requires payload.operation");
         }
-
         String source = workspace.readString(file);
         boolean preserveFormatting = Boolean.TRUE.equals(ast.asBoolean(payload.get("preserveFormatting")));
         String fallbackWarning = null;
-
         if (preserveFormatting) {
             try {
                 CompilationUnit lppCu = ast.parseCompilationUnit(source, file.toString());
@@ -81,11 +78,9 @@ public class JavaStatementProcessor {
                 workspace.writeString(file, rendered);
                 return summary + " in " + op.filePath;
             } catch (RuntimeException ex) {
-                fallbackWarning = " [warning: LexicalPreservingPrinter fallback to DefaultPrettyPrinter: "
-                        + ex.getMessage() + "]";
+                fallbackWarning = " [warning: LexicalPreservingPrinter fallback to DefaultPrettyPrinter: " + ex.getMessage() + "]";
             }
         }
-
         CompilationUnit cu = ast.parseCompilationUnit(source, file.toString());
         String summary = applyOnUnit(cu, target, spec, payload);
         workspace.writeString(file, printer.print(cu));
@@ -93,141 +88,147 @@ public class JavaStatementProcessor {
         return fallbackWarning == null ? full : full + fallbackWarning;
     }
 
-    private String applyOnUnit(
-            CompilationUnit cu, TargetSpec target, StatementPatchSpec spec, Map<String, Object> payload) {
+    private String applyOnUnit(CompilationUnit cu, TargetSpec target, StatementPatchSpec spec, Map<String, Object> payload) {
         MemberContainer owner = javaPatchProcessor.resolveMemberContainerPublic(cu, target);
         CallableBody callableBody = resolveCallableOrInitializerBody(owner, target, payload);
         BlockStmt body = callableBody.body();
-
-        String summary = switch (spec.operation) {
-            case PREPEND -> {
-                NodeList<Statement> newStmts = parseStatements(spec.code);
-                int insertPos = 0;
-                if (callableBody.isConstructor()
-                        && !body.getStatements().isEmpty()
-                        && body.getStatement(0) instanceof ExplicitConstructorInvocationStmt) {
-                    insertPos = 1;
+        String summary = switch(spec.operation) {
+            case PREPEND ->
+                {
+                    NodeList<Statement> newStmts = parseStatements(spec.code);
+                    int insertPos = 0;
+                    if (!Boolean.TRUE.equals(spec.allowBeforeSuper) && callableBody.isConstructor() && !body.getStatements().isEmpty() && body.getStatement(0) instanceof ExplicitConstructorInvocationStmt) {
+                        insertPos = 1;
+                    }
+                    for (int i = 0; i < newStmts.size(); i++) {
+                        body.getStatements().add(insertPos + i, newStmts.get(i));
+                    }
+                    yield "PREPEND " + newStmts.size() + " statement(s)";
                 }
-                for (int i = 0; i < newStmts.size(); i++) {
-                    body.getStatements().add(insertPos + i, newStmts.get(i));
+            case APPEND ->
+                {
+                    NodeList<Statement> newStmts = parseStatements(spec.code);
+                    body.getStatements().addAll(newStmts);
+                    yield "APPEND " + newStmts.size() + " statement(s)";
                 }
-                yield "PREPEND " + newStmts.size() + " statement(s)";
-            }
-            case APPEND -> {
-                NodeList<Statement> newStmts = parseStatements(spec.code);
-                body.getStatements().addAll(newStmts);
-                yield "APPEND " + newStmts.size() + " statement(s)";
-            }
-            case INSERT_BEFORE, INSERT_AFTER, REPLACE, DELETE, WRAP_TRY_CATCH -> {
-                Statement targetStmt = resolveStatementTarget(body, target, spec);
-                yield applyRelativeToStatement(targetStmt, spec);
-            }
+            case INSERT_BEFORE, INSERT_AFTER, REPLACE, DELETE, WRAP_TRY_CATCH ->
+                {
+                    Statement targetStmt = resolveStatementTarget(body, target, spec);
+                    yield applyRelativeToStatement(targetStmt, spec);
+                }
         };
-
         if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeUnusedImports")))) {
             ast.removeUnusedImports(cu);
         }
         if (payload.containsKey("moveToPackage")) {
             String newPkg = ast.asString(payload.get("moveToPackage"));
-            if (newPkg == null || newPkg.isBlank()) cu.removePackageDeclaration();
-            else cu.setPackageDeclaration(newPkg);
+            if (newPkg == null || newPkg.isBlank())
+                cu.removePackageDeclaration();
+            else
+                cu.setPackageDeclaration(newPkg);
         }
         return summary;
     }
 
     private String applyRelativeToStatement(Statement targetStmt, StatementPatchSpec spec) {
-        Node parent = targetStmt.getParentNode().orElseThrow(
-                () -> new IllegalStateException("Target statement has no parent"));
-
+        Node parent = targetStmt.getParentNode().orElseThrow(() -> new IllegalStateException("Target statement has no parent"));
         if (parent instanceof BlockStmt parentBlock) {
             return applyInStatementList(parentBlock.getStatements(), targetStmt, spec);
         }
-
         if (parent instanceof SwitchEntry switchEntry) {
             return applyInSwitchEntry(switchEntry, targetStmt, spec);
         }
-
         if (parent instanceof LambdaExpr && Boolean.TRUE.equals(spec.convertExpressionToBlock)) {
             return applyInExpressionLambda(targetStmt, spec);
         }
-
         // Одиночный statement без фигурных скобок (например, тело if/for без BlockStmt)
-        return switch (spec.operation) {
-            case INSERT_BEFORE -> {
-                BlockStmt wrapped = new BlockStmt();
-                wrapped.getStatements().addAll(parseStatements(spec.code));
-                wrapped.addStatement(targetStmt.clone());
-                targetStmt.replace(wrapped);
-                yield "INSERT_BEFORE statement";
-            }
-            case INSERT_AFTER -> {
-                BlockStmt wrapped = new BlockStmt();
-                wrapped.addStatement(targetStmt.clone());
-                wrapped.getStatements().addAll(parseStatements(spec.code));
-                targetStmt.replace(wrapped);
-                yield "INSERT_AFTER statement";
-            }
-            case REPLACE -> {
-                NodeList<Statement> stmts = parseStatements(spec.code);
-                if (stmts.size() == 1) {
-                    targetStmt.replace(stmts.get(0));
-                } else {
+        return switch(spec.operation) {
+            case INSERT_BEFORE ->
+                {
                     BlockStmt wrapped = new BlockStmt();
-                    wrapped.getStatements().addAll(stmts);
+                    wrapped.getStatements().addAll(parseStatements(spec.code));
+                    wrapped.addStatement(targetStmt.clone());
                     targetStmt.replace(wrapped);
+                    yield "INSERT_BEFORE statement";
                 }
-                yield "REPLACE statement";
-            }
-            case DELETE -> {
-                if (!targetStmt.remove()) {
-                    targetStmt.replace(new BlockStmt());
+            case INSERT_AFTER ->
+                {
+                    BlockStmt wrapped = new BlockStmt();
+                    wrapped.addStatement(targetStmt.clone());
+                    wrapped.getStatements().addAll(parseStatements(spec.code));
+                    targetStmt.replace(wrapped);
+                    yield "INSERT_AFTER statement";
                 }
-                yield "DELETE statement";
-            }
-            case WRAP_TRY_CATCH -> {
-                targetStmt.replace(buildTryCatch(targetStmt.clone(), spec));
-                yield "WRAP_TRY_CATCH statement";
-            }
-            default -> throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
+            case REPLACE ->
+                {
+                    NodeList<Statement> stmts = parseStatements(spec.code);
+                    if (stmts.size() == 1) {
+                        targetStmt.replace(stmts.get(0));
+                    } else {
+                        BlockStmt wrapped = new BlockStmt();
+                        wrapped.getStatements().addAll(stmts);
+                        targetStmt.replace(wrapped);
+                    }
+                    yield "REPLACE statement";
+                }
+            case DELETE ->
+                {
+                    if (!targetStmt.remove()) {
+                        targetStmt.replace(new BlockStmt());
+                    }
+                    yield "DELETE statement";
+                }
+            case WRAP_TRY_CATCH ->
+                {
+                    targetStmt.replace(buildTryCatch(targetStmt.clone(), spec));
+                    yield "WRAP_TRY_CATCH statement";
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
         };
     }
 
-    private String applyInStatementList(
-            NodeList<Statement> statements, Statement targetStmt, StatementPatchSpec spec) {
+    private String applyInStatementList(NodeList<Statement> statements, Statement targetStmt, StatementPatchSpec spec) {
         int idx = statements.indexOf(targetStmt);
-        return switch (spec.operation) {
-            case INSERT_BEFORE -> {
-                NodeList<Statement> stmts = parseStatements(spec.code);
-                for (int i = 0; i < stmts.size(); i++) {
-                    statements.add(idx + i, stmts.get(i));
+        return switch(spec.operation) {
+            case INSERT_BEFORE ->
+                {
+                    NodeList<Statement> stmts = parseStatements(spec.code);
+                    for (int i = 0; i < stmts.size(); i++) {
+                        statements.add(idx + i, stmts.get(i));
+                    }
+                    yield "INSERT_BEFORE statement (" + stmts.size() + " added)";
                 }
-                yield "INSERT_BEFORE statement (" + stmts.size() + " added)";
-            }
-            case INSERT_AFTER -> {
-                NodeList<Statement> stmts = parseStatements(spec.code);
-                for (int i = 0; i < stmts.size(); i++) {
-                    statements.add(idx + 1 + i, stmts.get(i));
+            case INSERT_AFTER ->
+                {
+                    NodeList<Statement> stmts = parseStatements(spec.code);
+                    for (int i = 0; i < stmts.size(); i++) {
+                        statements.add(idx + 1 + i, stmts.get(i));
+                    }
+                    yield "INSERT_AFTER statement (" + stmts.size() + " added)";
                 }
-                yield "INSERT_AFTER statement (" + stmts.size() + " added)";
-            }
-            case REPLACE -> {
-                NodeList<Statement> stmts = parseStatements(spec.code);
-                statements.remove(idx);
-                for (int i = 0; i < stmts.size(); i++) {
-                    statements.add(idx + i, stmts.get(i));
+            case REPLACE ->
+                {
+                    NodeList<Statement> stmts = parseStatements(spec.code);
+                    statements.remove(idx);
+                    for (int i = 0; i < stmts.size(); i++) {
+                        statements.add(idx + i, stmts.get(i));
+                    }
+                    yield "REPLACE statement";
                 }
-                yield "REPLACE statement";
-            }
-            case DELETE -> {
-                statements.remove(idx);
-                yield "DELETE statement";
-            }
-            case WRAP_TRY_CATCH -> {
-                TryStmt tryStmt = buildTryCatch(targetStmt.clone(), spec);
-                statements.set(idx, tryStmt);
-                yield "WRAP_TRY_CATCH statement";
-            }
-            default -> throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
+            case DELETE ->
+                {
+                    statements.remove(idx);
+                    yield "DELETE statement";
+                }
+            case WRAP_TRY_CATCH ->
+                {
+                    TryStmt tryStmt = buildTryCatch(targetStmt.clone(), spec);
+                    statements.set(idx, tryStmt);
+                    yield "WRAP_TRY_CATCH statement";
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
         };
     }
 
@@ -235,7 +236,6 @@ public class JavaStatementProcessor {
         if (entry.getType() == SwitchEntry.Type.STATEMENT_GROUP) {
             return applyInStatementList(entry.getStatements(), targetStmt, spec);
         }
-
         if (entry.getType() == SwitchEntry.Type.EXPRESSION || entry.getType() == SwitchEntry.Type.THROWS_STATEMENT) {
             if (spec.operation == StatementAction.DELETE) {
                 entry.getStatements().remove(targetStmt);
@@ -258,32 +258,33 @@ public class JavaStatementProcessor {
                 entry.getStatements().add(block);
                 return "REPLACE statement";
             }
-
             boolean insideSwitchExpr = entry.getParentNode().map(p -> p instanceof SwitchExpr).orElse(false);
             Statement preservedTarget = targetStmt.clone();
             if (insideSwitchExpr && preservedTarget instanceof ExpressionStmt es) {
                 preservedTarget = new YieldStmt(es.getExpression().clone());
             }
-
             BlockStmt block = new BlockStmt();
-            switch (spec.operation) {
-                case INSERT_BEFORE -> {
-                    block.getStatements().addAll(parseStatements(spec.code));
-                    block.addStatement(preservedTarget);
-                }
-                case INSERT_AFTER -> {
-                    block.addStatement(preservedTarget);
-                    block.getStatements().addAll(parseStatements(spec.code));
-                }
-                case WRAP_TRY_CATCH -> block.addStatement(buildTryCatch(preservedTarget, spec));
-                default -> throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
+            switch(spec.operation) {
+                case INSERT_BEFORE ->
+                    {
+                        block.getStatements().addAll(parseStatements(spec.code));
+                        block.addStatement(preservedTarget);
+                    }
+                case INSERT_AFTER ->
+                    {
+                        block.addStatement(preservedTarget);
+                        block.getStatements().addAll(parseStatements(spec.code));
+                    }
+                case WRAP_TRY_CATCH ->
+                    block.addStatement(buildTryCatch(preservedTarget, spec));
+                default ->
+                    throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
             }
             entry.setType(SwitchEntry.Type.BLOCK);
             entry.getStatements().clear();
             entry.getStatements().add(block);
             return spec.operation + " statement in switch rule";
         }
-
         return applyInStatementList(entry.getStatements(), targetStmt, spec);
     }
 
@@ -293,46 +294,51 @@ public class JavaStatementProcessor {
             preserved = new ReturnStmt(es.getExpression().clone());
         }
         BlockStmt block = new BlockStmt();
-        switch (spec.operation) {
-            case INSERT_BEFORE -> {
-                block.getStatements().addAll(parseStatements(spec.code));
-                block.addStatement(preserved);
-                targetStmt.replace(block);
-                return "INSERT_BEFORE statement in lambda";
-            }
-            case INSERT_AFTER -> {
-                block.addStatement(targetStmt.clone());
-                block.getStatements().addAll(parseStatements(spec.code));
-                targetStmt.replace(block);
-                return "INSERT_AFTER statement in lambda";
-            }
-            case WRAP_TRY_CATCH -> {
-                block.addStatement(buildTryCatch(preserved, spec));
-                targetStmt.replace(block);
-                return "WRAP_TRY_CATCH statement in lambda";
-            }
-            case REPLACE -> {
-                NodeList<Statement> stmts = parseStatements(spec.code);
-                if (stmts.size() == 1) {
-                    targetStmt.replace(stmts.get(0));
-                } else {
-                    block.getStatements().addAll(stmts);
+        switch(spec.operation) {
+            case INSERT_BEFORE ->
+                {
+                    block.getStatements().addAll(parseStatements(spec.code));
+                    block.addStatement(preserved);
                     targetStmt.replace(block);
+                    return "INSERT_BEFORE statement in lambda";
                 }
-                return "REPLACE statement in lambda";
-            }
-            case DELETE -> {
-                targetStmt.replace(new BlockStmt());
-                return "DELETE statement in lambda";
-            }
-            default -> throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
+            case INSERT_AFTER ->
+                {
+                    block.addStatement(targetStmt.clone());
+                    block.getStatements().addAll(parseStatements(spec.code));
+                    targetStmt.replace(block);
+                    return "INSERT_AFTER statement in lambda";
+                }
+            case WRAP_TRY_CATCH ->
+                {
+                    block.addStatement(buildTryCatch(preserved, spec));
+                    targetStmt.replace(block);
+                    return "WRAP_TRY_CATCH statement in lambda";
+                }
+            case REPLACE ->
+                {
+                    NodeList<Statement> stmts = parseStatements(spec.code);
+                    if (stmts.size() == 1) {
+                        targetStmt.replace(stmts.get(0));
+                    } else {
+                        block.getStatements().addAll(stmts);
+                        targetStmt.replace(block);
+                    }
+                    return "REPLACE statement in lambda";
+                }
+            case DELETE ->
+                {
+                    targetStmt.replace(new BlockStmt());
+                    return "DELETE statement in lambda";
+                }
+            default ->
+                throw new UnsupportedOperationException("Unsupported operation: " + spec.operation);
         }
     }
 
     private TryStmt buildTryCatch(Statement wrappedStmt, StatementPatchSpec spec) {
         BlockStmt tryBlock = new BlockStmt();
         tryBlock.addStatement(wrappedStmt);
-
         TryStmt tryStmt = new TryStmt();
         if (spec.resources != null && !spec.resources.isEmpty()) {
             NodeList<Expression> resourceExprs = new NodeList<>();
@@ -348,21 +354,16 @@ public class JavaStatementProcessor {
             }
             tryStmt.setResources(resourceExprs);
         }
-
         tryStmt.setTryBlock(tryBlock);
-
         NodeList<CatchClause> clauses = new NodeList<>();
         if (spec.catchClauses != null && !spec.catchClauses.isEmpty()) {
             for (CatchClauseSpec clauseSpec : spec.catchClauses) {
                 clauses.add(buildCatchClause(clauseSpec.types, clauseSpec.variable, clauseSpec.body));
             }
-        } else if (spec.resources == null || spec.resources.isEmpty()
-                || (spec.catchTypes != null && !spec.catchTypes.isEmpty())
-                || (spec.catchBody != null && !spec.catchBody.isBlank())) {
+        } else if (spec.resources == null || spec.resources.isEmpty() || (spec.catchTypes != null && !spec.catchTypes.isEmpty()) || (spec.catchBody != null && !spec.catchBody.isBlank())) {
             clauses.add(buildCatchClause(spec.catchTypes, spec.catchVariable, spec.catchBody));
         }
         tryStmt.setCatchClauses(clauses);
-
         if (spec.finallyBody != null && !spec.finallyBody.isBlank()) {
             tryStmt.setFinallyBlock(ast.parseBlock(spec.finallyBody));
         }
@@ -370,13 +371,8 @@ public class JavaStatementProcessor {
     }
 
     private CatchClause buildCatchClause(List<String> rawTypes, String rawVar, String rawBody) {
-        List<String> catchTypes = (rawTypes == null || rawTypes.isEmpty())
-                ? List.of("Exception")
-                : rawTypes;
-        String catchVar = (rawVar == null || rawVar.isBlank())
-                ? "e"
-                : rawVar.trim();
-
+        List<String> catchTypes = (rawTypes == null || rawTypes.isEmpty()) ? List.of("Exception") : rawTypes;
+        String catchVar = (rawVar == null || rawVar.isBlank()) ? "e" : rawVar.trim();
         Type catchType;
         if (catchTypes.size() == 1) {
             catchType = ast.parseType(catchTypes.get(0));
@@ -391,12 +387,7 @@ public class JavaStatementProcessor {
             }
             catchType = new UnionType(unionElements);
         }
-
-        BlockStmt catchBlock = ast.parseBlock(
-                rawBody != null && !rawBody.isBlank()
-                        ? rawBody
-                        : "{ throw new RuntimeException(" + catchVar + "); }");
-
+        BlockStmt catchBlock = ast.parseBlock(rawBody != null && !rawBody.isBlank() ? rawBody : "{ throw new RuntimeException(" + catchVar + "); }");
         return new CatchClause(new Parameter(catchType, catchVar), catchBlock);
     }
 
@@ -415,30 +406,18 @@ public class JavaStatementProcessor {
     }
 
     private Statement resolveStatementTarget(BlockStmt body, TargetSpec target, StatementPatchSpec spec) {
-        String anchor = (spec.statementMatch != null && !spec.statementMatch.isBlank())
-                ? spec.statementMatch
-                : target.statementMatch;
+        String anchor = (spec.statementMatch != null && !spec.statementMatch.isBlank()) ? spec.statementMatch : target.statementMatch;
         if (anchor == null || anchor.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Operation " + spec.operation + " requires payload.statementMatch or target.statementMatch");
+            throw new IllegalArgumentException("Operation " + spec.operation + " requires payload.statementMatch or target.statementMatch");
         }
-
-        List<Statement> candidates = body.findAll(Statement.class).stream()
-                .filter(s -> !(s instanceof BlockStmt))
-                .filter(s -> s.toString().contains(anchor))
-                .filter(s -> s.getChildNodes().stream()
-                        .noneMatch(child -> hasMatchingStatementDescendant(child, anchor)))
-                .toList();
-
+        List<Statement> candidates = body.findAll(Statement.class).stream().filter(s -> !(s instanceof BlockStmt)).filter(s -> s.toString().contains(anchor)).filter(s -> s.getChildNodes().stream().noneMatch(child -> hasMatchingStatementDescendant(child, anchor))).toList();
         if (candidates.isEmpty()) {
             throw new IllegalStateException("Statement matching '" + anchor + "' not found");
         }
-
         Integer stmtIdx = spec.statementIndex != null ? spec.statementIndex : target.statementIndex;
         int idx = stmtIdx != null ? stmtIdx : 0;
         if (idx < 0 || idx >= candidates.size()) {
-            throw new IllegalStateException(
-                    "Statement index " + idx + " out of bounds for '" + anchor + "' (matches=" + candidates.size() + ")");
+            throw new IllegalStateException("Statement index " + idx + " out of bounds for '" + anchor + "' (matches=" + candidates.size() + ")");
         }
         return candidates.get(idx);
     }
@@ -458,8 +437,7 @@ public class JavaStatementProcessor {
     private record CallableBody(BlockStmt body, boolean isConstructor) {
     }
 
-    private CallableBody resolveCallableOrInitializerBody(
-            MemberContainer owner, TargetSpec target, Map<String, Object> payload) {
+    private CallableBody resolveCallableOrInitializerBody(MemberContainer owner, TargetSpec target, Map<String, Object> payload) {
         if ("<clinit>".equals(target.name)) {
             List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, true);
             int idx = target.index != null ? target.index : 0;
@@ -479,11 +457,7 @@ public class JavaStatementProcessor {
         String ownerSimple = owner.typeDeclaration() != null ? owner.typeDeclaration().getNameAsString() : null;
         if ("<init>".equals(target.name) || (target.name != null && target.name.equals(ownerSimple))) {
             if (Boolean.TRUE.equals(ast.asBoolean(payload.get("compact")))) {
-                BlockStmt compactBody = owner.members().stream()
-                        .filter(m -> m instanceof CompactConstructorDeclaration)
-                        .map(m -> ((CompactConstructorDeclaration) m).getBody())
-                        .findFirst()
-                        .orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
+                BlockStmt compactBody = owner.members().stream().filter(m -> m instanceof CompactConstructorDeclaration).map(m -> ((CompactConstructorDeclaration) m).getBody()).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
                 return new CallableBody(compactBody, true);
             }
             return new CallableBody(javaPatchProcessor.findConstructorPublic(owner, target.signature).getBody(), true);

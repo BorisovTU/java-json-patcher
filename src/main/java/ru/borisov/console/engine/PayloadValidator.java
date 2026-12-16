@@ -68,6 +68,14 @@ public class PayloadValidator {
                     if (op.action == ActionType.CREATE)
                         requireAnyKey(payload, stepLabel, "content", "lines");
                 }
+            case FILE_MOVE, FILE_COPY ->
+                requireKey(payload, stepLabel, "destination");
+            case JAVA_PACKAGE ->
+                {
+                    if (op.action == ActionType.MODIFY) {
+                        requireAnyKey(payload, stepLabel, "newPackage", "newName");
+                    }
+                }
             case MAVEN_PROJECT ->
                 {
                     if (op.action == ActionType.CREATE) {
@@ -161,9 +169,53 @@ public class PayloadValidator {
                 }
             case JAVA_STATEMENT ->
                 requireKey(payload, stepLabel, "operation");
+            case JAVA_LOCAL_VARIABLE ->
+                {
+                    if (op.action == ActionType.CREATE) {
+                        requireKey(payload, stepLabel, "type");
+                        requireKey(payload, stepLabel, "name");
+                    } else {
+                        boolean hasTargetVar = target != null && target.variableName != null && !target.variableName.isBlank();
+                        Object payloadVar = payload.get("targetName");
+                        boolean hasPayloadVar = payloadVar != null && !String.valueOf(payloadVar).isBlank();
+                        if (!hasTargetVar && !hasPayloadVar) {
+                            throw new IllegalArgumentException("[" + stepLabel + "] JAVA_LOCAL_VARIABLE requires target.variableName or payload.targetName");
+                        }
+                    }
+                }
+            case JAVA_CATCH_CLAUSE ->
+                {
+                    if (op.action != ActionType.CREATE) {
+                        boolean hasTargetEx = target != null && target.exceptionVariable != null && !target.exceptionVariable.isBlank();
+                        Object payloadEx = payload.get("exceptionVariable");
+                        boolean hasPayloadEx = payloadEx != null && !String.valueOf(payloadEx).isBlank();
+                        if (!hasTargetEx && !hasPayloadEx) {
+                            throw new IllegalArgumentException("[" + stepLabel + "] JAVA_CATCH_CLAUSE requires target.exceptionVariable or payload.exceptionVariable");
+                        }
+                    }
+                }
+            case JAVA_SWITCH_ENTRY ->
+                {
+                    if (op.action == ActionType.DELETE || op.action == ActionType.MODIFY) {
+                        boolean hasTargetLbl = target != null && target.switchLabel != null && !target.switchLabel.isBlank();
+                        Object payloadLbl = payload.get("label");
+                        boolean hasPayloadLbl = payloadLbl != null && !String.valueOf(payloadLbl).isBlank();
+                        boolean hasStmtIdx = target != null && target.statementIndex != null;
+                        if (!hasTargetLbl && !hasPayloadLbl && !hasStmtIdx) {
+                            throw new IllegalArgumentException("[" + stepLabel + "] JAVA_SWITCH_ENTRY " + op.action + " requires target.switchLabel, payload.label, or target.statementIndex");
+                        }
+                    }
+                }
+            case JAVA_LAMBDA ->
+                {
+                    if (op.action == ActionType.CREATE) {
+                        requireKey(payload, stepLabel, "body");
+                    }
+                }
+            case JAVA_LOCAL_TYPE ->
+                requireKey(payload, stepLabel, "rawCode");
             default ->
                 {
-                    // GRADLE_PROJECT, JAVA_INITIALIZER, JAVA_CONSTRUCTOR: поля опциональны или имеют значения по умолчанию
                 }
         }
     }
@@ -224,6 +276,15 @@ public class PayloadValidator {
         put(m, TargetType.TEXT_FILE, ActionType.CREATE, "overwrite", "content", "lines");
         put(m, TargetType.TEXT_FILE, ActionType.MODIFY, "content", "replacements", "removeLinesMatching", "removeLinesRegex", "insertBefore", "insertAfter", "prepend", "append", "appendLines");
         put(m, TargetType.TEXT_FILE, ActionType.DELETE);
+        // FILE_MOVE & FILE_COPY
+        put(m, TargetType.FILE_MOVE, ActionType.CREATE, "destination", "overwrite", "updatePackage", "updateReferences");
+        put(m, TargetType.FILE_MOVE, ActionType.MODIFY, "destination", "overwrite", "updatePackage", "updateReferences");
+        put(m, TargetType.FILE_COPY, ActionType.CREATE, "destination", "overwrite", "updatePackage");
+        put(m, TargetType.FILE_COPY, ActionType.MODIFY, "destination", "overwrite", "updatePackage");
+        // JAVA_PACKAGE
+        put(m, TargetType.JAVA_PACKAGE, ActionType.CREATE, "packageName", "createPackageInfo", "javadoc", "markdownJavadoc", "annotations");
+        put(m, TargetType.JAVA_PACKAGE, ActionType.MODIFY, "oldPackage", "newPackage", "newName", "recursive", "includeTests", "updateReferences", "updateConfigs");
+        put(m, TargetType.JAVA_PACKAGE, ActionType.DELETE, "packageName", "recursive", "includeTests");
         // MAVEN_PROJECT
         put(m, TargetType.MAVEN_PROJECT, ActionType.CREATE, "overwrite", "artifactId", "parent", "groupId", "version", "packaging", "name", "description", "modules", "javaVersion", "properties", "repositories", "dependencyManagement", "dependencies", "plugins", "createDirectories");
         put(m, TargetType.MAVEN_PROJECT, ActionType.MODIFY, "replacements", "version", "packaging", "name", "description", "setProperties", "removeProperties", "addModules", "removeModules", "addDependencies", "removeDependencies", "addPlugins", "removePlugins");
@@ -244,7 +305,7 @@ public class PayloadValidator {
         putJava(m, TargetType.JAVA_TYPE, ActionType.CREATE, "overwrite", "topLevel", "ifNotExists", "packageName", "imports", "rawCode", "kind", "name", "typeParameters", "extendsTypes", "implementsTypes", "permitsTypes", "recordComponents", "enumConstants", "modifiers", "annotations", "javadoc", "markdownJavadoc", "members");
         putJava(m, TargetType.JAVA_TYPE, ActionType.MODIFY, "newName", "modifiers", "addModifiers", "removeModifiers", "annotations", "addAnnotations", "removeAnnotations", "extendsTypes", "addExtendsTypes", "removeExtendsTypes", "implementsTypes", "addImplementsTypes", "removeImplementsTypes", "permitsTypes", "addPermitsTypes", "removePermitsTypes", "typeParameters", "addTypeParameters", "removeTypeParameters", "javadoc", "markdownJavadoc");
         putJava(m, TargetType.JAVA_TYPE, ActionType.DELETE);
-        // JAVA_IMPORT (MODIFY намеренно не поддержан)
+        // JAVA_IMPORT
         putJava(m, TargetType.JAVA_IMPORT, ActionType.CREATE, "importName", "isStatic", "wildcard", "isModule");
         putJava(m, TargetType.JAVA_IMPORT, ActionType.DELETE, "removeUnused", "importName", "isStatic", "wildcard", "isModule");
         // JAVA_FIELD
@@ -284,14 +345,26 @@ public class PayloadValidator {
         put(m, TargetType.JAVA_COMMENT, ActionType.MODIFY, "preserveFormatting", "scope", "kind", "text", "statementMatch", "statementIndex", "compact");
         put(m, TargetType.JAVA_COMMENT, ActionType.DELETE, "preserveFormatting", "scope", "statementMatch", "statementIndex", "compact");
         // JAVA_STATEMENT
-        putJava(m, TargetType.JAVA_STATEMENT, ActionType.CREATE, "operation", "statementMatch", "statementIndex", "code", "resources", "catchTypes", "catchVariable", "catchBody", "catchClauses", "finallyBody", "compact", "convertExpressionToBlock");
-        putJava(m, TargetType.JAVA_STATEMENT, ActionType.MODIFY, "operation", "statementMatch", "statementIndex", "code", "resources", "catchTypes", "catchVariable", "catchBody", "catchClauses", "finallyBody", "compact", "convertExpressionToBlock");
+        putJava(m, TargetType.JAVA_STATEMENT, ActionType.CREATE, "operation", "statementMatch", "statementIndex", "code", "resources", "catchTypes", "catchVariable", "catchBody", "catchClauses", "finallyBody", "compact", "convertExpressionToBlock", "allowBeforeSuper");
+        putJava(m, TargetType.JAVA_STATEMENT, ActionType.MODIFY, "operation", "statementMatch", "statementIndex", "code", "resources", "catchTypes", "catchVariable", "catchBody", "catchClauses", "finallyBody", "compact", "convertExpressionToBlock", "allowBeforeSuper");
         putJava(m, TargetType.JAVA_STATEMENT, ActionType.DELETE, "operation", "statementMatch", "statementIndex", "compact", "convertExpressionToBlock");
-        putJava(m, TargetType.JAVA_LOCAL_VARIABLE, ActionType.MODIFY, "targetName", "type", "initializer", "newName");
-        putJava(m, TargetType.JAVA_CATCH_CLAUSE, ActionType.MODIFY, "exceptionVariable", "addExceptionTypes");
-        putJava(m, TargetType.JAVA_SWITCH_ENTRY, ActionType.CREATE, "label", "code");
+        // JAVA_LOCAL_VARIABLE (full CRUD)
+        putJava(m, TargetType.JAVA_LOCAL_VARIABLE, ActionType.CREATE, "type", "name", "initializer", "finalModifier", "annotations");
+        putJava(m, TargetType.JAVA_LOCAL_VARIABLE, ActionType.MODIFY, "targetName", "type", "initializer", "removeInitializer", "newName", "finalModifier", "annotations", "addAnnotations", "removeAnnotations");
+        putJava(m, TargetType.JAVA_LOCAL_VARIABLE, ActionType.DELETE, "targetName");
+        // JAVA_CATCH_CLAUSE (full CRUD)
+        putJava(m, TargetType.JAVA_CATCH_CLAUSE, ActionType.CREATE, "types", "exceptionVariable", "variable", "body", "finalModifier", "annotations");
+        putJava(m, TargetType.JAVA_CATCH_CLAUSE, ActionType.MODIFY, "exceptionVariable", "types", "addExceptionTypes", "removeExceptionTypes", "newVariable", "body", "bodyReplacements", "finalModifier", "annotations", "addAnnotations", "removeAnnotations");
+        putJava(m, TargetType.JAVA_CATCH_CLAUSE, ActionType.DELETE, "exceptionVariable");
+        // JAVA_SWITCH_ENTRY (full CRUD + guard)
+        putJava(m, TargetType.JAVA_SWITCH_ENTRY, ActionType.CREATE, "label", "guard", "code");
+        putJava(m, TargetType.JAVA_SWITCH_ENTRY, ActionType.MODIFY, "label", "newLabel", "guard", "removeGuard", "code");
         putJava(m, TargetType.JAVA_SWITCH_ENTRY, ActionType.DELETE, "label");
-        putJava(m, TargetType.JAVA_LAMBDA, ActionType.MODIFY, "parameters");
+        // JAVA_LAMBDA (full CRUD)
+        putJava(m, TargetType.JAVA_LAMBDA, ActionType.CREATE, "type", "parameters", "body", "replaceExpression");
+        putJava(m, TargetType.JAVA_LAMBDA, ActionType.MODIFY, "parameters", "body", "bodyReplacements", "convertToBlock", "convertToExpression", "voidReturn");
+        putJava(m, TargetType.JAVA_LAMBDA, ActionType.DELETE, "removeStatement");
+        // JAVA_LOCAL_TYPE
         putJava(m, TargetType.JAVA_LOCAL_TYPE, ActionType.CREATE, "rawCode");
         return Collections.unmodifiableMap(m);
     }

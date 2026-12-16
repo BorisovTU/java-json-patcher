@@ -28,6 +28,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import ru.borisov.console.engine.JavaPatchProcessor.MemberContainer;
 
 public class JavaCommentProcessor {
 
@@ -84,10 +85,15 @@ public class JavaCommentProcessor {
     }
 
     private Node resolveCommentTarget(CompilationUnit cu, TargetSpec target, String scope, Map<String, Object> payload) {
-        TypeDeclaration<?> owner = javaPatchProcessor.resolveTypePublic(cu, target.enclosingType);
+        MemberContainer owner = javaPatchProcessor.resolveMemberContainerPublic(cu, target);
         return switch(scope) {
             case "TYPE" ->
-                owner;
+                {
+                    if (owner.typeDeclaration() == null) {
+                        throw new IllegalArgumentException("Comment scope TYPE is not supported on " + owner.label());
+                    }
+                    yield owner.typeDeclaration();
+                }
             case "FIELD" ->
                 javaPatchProcessor.findFieldPublic(owner, target.name);
             case "METHOD" ->
@@ -95,18 +101,18 @@ public class JavaCommentProcessor {
             case "CONSTRUCTOR" ->
                 javaPatchProcessor.findConstructorPublic(owner, target.signature);
             case "COMPACT_CONSTRUCTOR" ->
-                owner.getMembers().stream().filter(m -> m instanceof CompactConstructorDeclaration).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found in " + owner.getNameAsString()));
+                owner.members().stream().filter(m -> m instanceof CompactConstructorDeclaration).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found in " + owner.label()));
             case "ANNOTATION_MEMBER" ->
                 {
-                    if (!(owner instanceof AnnotationDeclaration ad)) {
-                        throw new IllegalArgumentException(owner.getNameAsString() + " is not an @interface");
+                    if (!(owner.typeDeclaration() instanceof AnnotationDeclaration ad)) {
+                        throw new IllegalArgumentException(owner.label() + " is not an @interface");
                     }
                     yield ad.getMembers().stream().filter(m -> m instanceof AnnotationMemberDeclaration amd && amd.getNameAsString().equals(target.name)).findFirst().orElseThrow(() -> new IllegalStateException("Annotation member not found: " + target.name));
                 }
             case "ENUM_CONSTANT" ->
                 {
-                    if (!(owner instanceof EnumDeclaration ed)) {
-                        throw new IllegalArgumentException(owner.getNameAsString() + " is not an enum");
+                    if (!(owner.typeDeclaration() instanceof EnumDeclaration ed)) {
+                        throw new IllegalArgumentException(owner.label() + " is not an enum");
                     }
                     yield ed.getEntries().stream().filter(e -> e.getNameAsString().equals(target.name)).findFirst().orElseThrow(() -> new IllegalStateException("Enum constant not found: " + target.name));
                 }
@@ -118,27 +124,27 @@ public class JavaCommentProcessor {
                     boolean isInstance = "<init-block>".equals(target.name) || Boolean.FALSE.equals(ast.asBoolean(payload.get("static")));
                     int idx = target.index != null ? target.index : 0;
                     if (isStatic) {
-                        List<com.github.javaparser.ast.body.InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, true);
+                        List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, true);
                         if (idx < 0 || idx >= inits.size()) {
-                            throw new IllegalStateException("Static initializer not found at index " + idx + " in " + owner.getNameAsString());
+                            throw new IllegalStateException("Static initializer not found at index " + idx + " in " + owner.label());
                         }
                         yield inits.get(idx);
                     } else if (isInstance) {
-                        List<com.github.javaparser.ast.body.InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, false);
+                        List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, false);
                         if (idx < 0 || idx >= inits.size()) {
-                            throw new IllegalStateException("Instance initializer not found at index " + idx + " in " + owner.getNameAsString());
+                            throw new IllegalStateException("Instance initializer not found at index " + idx + " in " + owner.label());
                         }
                         yield inits.get(idx);
                     } else {
-                        List<com.github.javaparser.ast.body.InitializerDeclaration> staticInits = javaPatchProcessor.findInitializersPublic(owner, true);
-                        if (idx < staticInits.size()) {
+                        List<InitializerDeclaration> staticInits = javaPatchProcessor.findInitializersPublic(owner, true);
+                        if (idx >= 0 && idx < staticInits.size()) {
                             yield staticInits.get(idx);
                         }
-                        List<com.github.javaparser.ast.body.InitializerDeclaration> instanceInits = javaPatchProcessor.findInitializersPublic(owner, false);
-                        if (idx < instanceInits.size()) {
+                        List<InitializerDeclaration> instanceInits = javaPatchProcessor.findInitializersPublic(owner, false);
+                        if (idx >= 0 && idx < instanceInits.size()) {
                             yield instanceInits.get(idx);
                         }
-                        throw new IllegalStateException("Initializer not found at index " + idx + " in " + owner.getNameAsString());
+                        throw new IllegalStateException("Initializer not found at index " + idx + " in " + owner.label());
                     }
                 }
             default ->
@@ -146,7 +152,7 @@ public class JavaCommentProcessor {
         };
     }
 
-    private Statement resolveStatementTarget(TypeDeclaration<?> owner, TargetSpec target, Map<String, Object> payload) {
+    private Statement resolveStatementTarget(MemberContainer owner, TargetSpec target, Map<String, Object> payload) {
         String anchor = ast.asString(payload.get("statementMatch"));
         if ((anchor == null || anchor.isBlank()) && target.statementMatch != null) {
             anchor = target.statementMatch;
@@ -180,7 +186,7 @@ public class JavaCommentProcessor {
         return false;
     }
 
-    private BlockStmt resolveCallableOrInitializerBody(TypeDeclaration<?> owner, TargetSpec target, Map<String, Object> payload) {
+    private BlockStmt resolveCallableOrInitializerBody(MemberContainer owner, TargetSpec target, Map<String, Object> payload) {
         if ("<clinit>".equals(target.name)) {
             List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, true);
             int idx = target.index != null ? target.index : 0;
@@ -189,9 +195,10 @@ public class JavaCommentProcessor {
             }
             return inits.get(idx).getBody();
         }
-        if ("<init>".equals(target.name) || (target.name != null && target.name.equals(owner.getNameAsString()))) {
+        String ownerSimple = owner.typeDeclaration() != null ? owner.typeDeclaration().getNameAsString() : null;
+        if ("<init>".equals(target.name) || (target.name != null && target.name.equals(ownerSimple))) {
             if (Boolean.TRUE.equals(ast.asBoolean(payload.get("compact")))) {
-                return owner.getMembers().stream().filter(m -> m instanceof CompactConstructorDeclaration).map(m -> ((CompactConstructorDeclaration) m).getBody()).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
+                return owner.members().stream().filter(m -> m instanceof CompactConstructorDeclaration).map(m -> ((CompactConstructorDeclaration) m).getBody()).findFirst().orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
             }
             return javaPatchProcessor.findConstructorPublic(owner, target.signature).getBody();
         }
