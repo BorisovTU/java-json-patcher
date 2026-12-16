@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import ru.borisov.console.engine.JavaPatchProcessor.MemberContainer;
+import com.github.javaparser.ast.PackageDeclaration;
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
 
 public class JavaCommentProcessor {
 
@@ -53,35 +55,26 @@ public class JavaCommentProcessor {
         Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
         TargetSpec target = op.target != null ? op.target : new TargetSpec();
         String source = workspace.readString(file);
-        CompilationUnit cu = ast.parseCompilationUnit(source, file.toString());
         String scope = ast.asString(payload.getOrDefault("scope", "MEMBER")).toUpperCase(Locale.ROOT);
-        if ("FILE_HEADER".equals(scope)) {
-            if (op.action == ActionType.DELETE) {
-                cu.removeComment();
-            } else {
-                cu.setComment(buildComment(payload));
+        boolean preserveFormatting = Boolean.TRUE.equals(ast.asBoolean(payload.get("preserveFormatting")));
+        String fallbackWarning = null;
+        if (preserveFormatting) {
+            try {
+                CompilationUnit lppCu = ast.parseCompilationUnit(source, file.toString());
+                LexicalPreservingPrinter.setup(lppCu);
+                String summary = applyOnUnit(lppCu, op, target, scope, payload);
+                String rendered = LexicalPreservingPrinter.print(lppCu);
+                ast.parseCompilationUnit(rendered, file + " (LPP verification)");
+                workspace.writeString(file, rendered);
+                return summary;
+            } catch (RuntimeException ex) {
+                fallbackWarning = " [warning: LexicalPreservingPrinter fallback to DefaultPrettyPrinter: " + ex.getMessage() + "]";
             }
-            workspace.writeString(file, printer.print(cu));
-            return op.action + " file header comment in " + op.filePath;
         }
-        if ("PACKAGE".equals(scope)) {
-            com.github.javaparser.ast.PackageDeclaration pd = cu.getPackageDeclaration().orElseThrow(() -> new IllegalStateException("No package declaration in " + op.filePath));
-            if (op.action == ActionType.DELETE) {
-                pd.removeComment();
-            } else {
-                pd.setComment(buildComment(payload));
-            }
-            workspace.writeString(file, printer.print(cu));
-            return op.action + " package comment in " + op.filePath;
-        }
-        Node targetNode = resolveCommentTarget(cu, target, scope, payload);
-        if (op.action == ActionType.DELETE) {
-            targetNode.removeComment();
-        } else {
-            targetNode.setComment(buildComment(payload));
-        }
+        CompilationUnit cu = ast.parseCompilationUnit(source, file.toString());
+        String summary = applyOnUnit(cu, op, target, scope, payload);
         workspace.writeString(file, printer.print(cu));
-        return op.action + " comment on " + scope + " in " + op.filePath;
+        return fallbackWarning == null ? summary : summary + fallbackWarning;
     }
 
     private Node resolveCommentTarget(CompilationUnit cu, TargetSpec target, String scope, Map<String, Object> payload) {
@@ -215,6 +208,29 @@ public class JavaCommentProcessor {
     }
 
     private Comment buildComment(Map<String, Object> payload) {
+        return buildComment(payload, null);
+    }
+
+    private String formatJavadocContent(String text, Node targetNode) {
+        String normalized = text.replace("\r\n", "\n");
+        if (normalized.startsWith("\n") || normalized.contains("\n *")) {
+            return normalized;
+        }
+        String indent = targetNode != null ? targetNode.getBegin().map(pos -> " ".repeat(Math.max(0, pos.column - 1))).orElse("") : "";
+        String[] lines = normalized.split("\n", -1);
+        StringBuilder sb = new StringBuilder("\n");
+        for (String line : lines) {
+            if (line.isEmpty()) {
+                sb.append(indent).append(" *\n");
+            } else {
+                sb.append(indent).append(" * ").append(line).append("\n");
+            }
+        }
+        sb.append(indent).append(" ");
+        return sb.toString();
+    }
+
+    private Comment buildComment(Map<String, Object> payload, Node targetNode) {
         String text = ast.asString(payload.get("text"));
         if (text == null) {
             throw new IllegalArgumentException("JAVA_COMMENT requires payload.text");
@@ -222,7 +238,7 @@ public class JavaCommentProcessor {
         String kind = ast.asString(payload.getOrDefault("kind", "JAVADOC")).toUpperCase(Locale.ROOT);
         return switch(kind) {
             case "JAVADOC" ->
-                new TraditionalJavadocComment(text);
+                new TraditionalJavadocComment(formatJavadocContent(text, targetNode));
             case "MARKDOWN" ->
                 new MarkdownComment(ast.formatMarkdownContent(text));
             case "LINE" ->
@@ -232,5 +248,32 @@ public class JavaCommentProcessor {
             default ->
                 throw new IllegalArgumentException("Unsupported comment kind: " + kind);
         };
+    }
+
+    private String applyOnUnit(CompilationUnit cu, ChangeOperation op, TargetSpec target, String scope, Map<String, Object> payload) {
+        if ("FILE_HEADER".equals(scope)) {
+            if (op.action == ActionType.DELETE) {
+                cu.removeComment();
+            } else {
+                cu.setComment(buildComment(payload, cu));
+            }
+            return op.action + " file header comment in " + op.filePath;
+        }
+        if ("PACKAGE".equals(scope)) {
+            PackageDeclaration pd = cu.getPackageDeclaration().orElseThrow(() -> new IllegalStateException("No package declaration in " + op.filePath));
+            if (op.action == ActionType.DELETE) {
+                pd.removeComment();
+            } else {
+                pd.setComment(buildComment(payload, pd));
+            }
+            return op.action + " package comment in " + op.filePath;
+        }
+        Node targetNode = resolveCommentTarget(cu, target, scope, payload);
+        if (op.action == ActionType.DELETE) {
+            targetNode.removeComment();
+        } else {
+            targetNode.setComment(buildComment(payload, targetNode));
+        }
+        return op.action + " comment on " + scope + " in " + op.filePath;
     }
 }

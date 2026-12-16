@@ -205,6 +205,10 @@ public class ProjectWorkspace {
         this.projectRoot = projectRoot != null ? normalize(projectRoot) : null;
     }
 
+    public Set<Path> getOverlayPaths() {
+        return Collections.unmodifiableSet(stagingOverlay.keySet());
+    }
+
     private void ensureDirectoriesWithUndo(Path dir) throws IOException {
         if (dir == null || Files.exists(dir)) {
             return;
