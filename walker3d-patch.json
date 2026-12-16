@@ -1,0 +1,374 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Добавление полупрозрачной сворачиваемой/разворачиваемой карты в правом верхнем углу и 3D-противников",
+  "preserveFormatting": true,
+  "changes": [
+    {
+      "id": "texture-add-enemy-body-mat",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/TextureFactory.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "PUBLIC_STATIC_METHODS"
+      },
+      "payload": {
+        "name": "createEnemyBodyMaterial",
+        "returnType": "PhongMaterial",
+        "modifiers": ["public", "static"],
+        "ifNotExists": true,
+        "body": "{\n    PhongMaterial material = new PhongMaterial(Color.rgb(185, 34, 48));\n    material.setSpecularColor(Color.rgb(255, 145, 145));\n    material.setSpecularPower(36.0);\n    return material;\n}"
+      }
+    },
+    {
+      "id": "texture-add-enemy-eye-mat",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/TextureFactory.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "PUBLIC_STATIC_METHODS"
+      },
+      "payload": {
+        "name": "createEnemyEyeMaterial",
+        "returnType": "PhongMaterial",
+        "modifiers": ["public", "static"],
+        "ifNotExists": true,
+        "body": "{\n    PhongMaterial material = new PhongMaterial(Color.rgb(255, 190, 35));\n    material.setSpecularColor(Color.WHITE);\n    material.setSpecularPower(80.0);\n    return material;\n}"
+      }
+    },
+    {
+      "id": "worldmap-add-enemy-spawns",
+      "action": "MODIFY",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WorldMap.java",
+      "target": {
+        "name": "GRID"
+      },
+      "payload": {
+        "initializer": "{\n        \"#############\",\n        \"#S..#...C...#\",\n        \"#.#.#.###.#.#\",\n        \"#.#..M#...#.#\",\n        \"#.###.#.#P#.#\",\n        \"#...C...#...#\",\n        \"###.#.###.###\",\n        \"#M..#...C...#\",\n        \"#.P.###.###.#\",\n        \"#.#...#..M#.#\",\n        \"#.#.#.#.#.#.#\",\n        \"#C..#...C..E#\",\n        \"#############\"\n}"
+      }
+    },
+    {
+      "id": "worldmap-add-find-enemies",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WorldMap.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "PUBLIC_METHODS"
+      },
+      "payload": {
+        "name": "findEnemies",
+        "returnType": "List<double[]>",
+        "modifiers": ["public"],
+        "ifNotExists": true,
+        "body": "{\n    List<double[]> list = new ArrayList<>();\n    for (int r = 0; r < getRows(); r++) {\n        for (int c = 0; c < getCols(); c++) {\n            if (getCell(r, c) == 'M') {\n                list.add(new double[]{tileCenterX(c), tileCenterZ(r)});\n            }\n        }\n    }\n    return list;\n}"
+      }
+    },
+    {
+      "id": "create-enemy-unit",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/EnemyUnit.java",
+      "payload": {
+        "name": "EnemyUnit",
+        "overwrite": true,
+        "packageName": "com.example.walker3d",
+        "imports": [
+          "java.util.ArrayList",
+          "java.util.List",
+          "javafx.scene.Group",
+          "javafx.scene.paint.PhongMaterial",
+          "javafx.scene.shape.Box",
+          "javafx.scene.shape.Cylinder",
+          "javafx.scene.shape.Sphere",
+          "javafx.scene.transform.Rotate",
+          "javafx.scene.transform.Translate"
+        ],
+        "rawCode": "public class EnemyUnit {\n    private static final double RADIUS = 17.0;\n    private static final double PATROL_SPEED = 88.0;\n    private static final double CHASE_SPEED = 132.0;\n    private static final double CHASE_RANGE = 380.0;\n    private static final int[][] CARDINALS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};\n\n    private final Group group = new Group();\n    private final Translate translate = new Translate();\n    private final Rotate rotateY = new Rotate(0, Rotate.Y_AXIS);\n    private final Box halo;\n\n    private final double spawnX;\n    private final double spawnZ;\n    private final double phase;\n\n    private double x;\n    private double z;\n    private int dirX = 1;\n    private int dirZ = 0;\n    private double yaw = 90.0;\n    private int lastDecisionRow = -1;\n    private int lastDecisionCol = -1;\n\n    public EnemyUnit(double startX, double startZ, double phase) {\n        this.spawnX = startX;\n        this.spawnZ = startZ;\n        this.phase = phase;\n\n        PhongMaterial bodyMat = TextureFactory.createEnemyBodyMaterial();\n        PhongMaterial eyeMat = TextureFactory.createEnemyEyeMaterial();\n\n        Cylinder body = new Cylinder(15.0, 46.0);\n        body.setMaterial(bodyMat);\n        body.setTranslateY(-23.0);\n\n        Box shoulders = new Box(36.0, 10.0, 14.0);\n        shoulders.setMaterial(bodyMat);\n        shoulders.setTranslateY(-41.0);\n\n        Sphere head = new Sphere(11.5);\n        head.setMaterial(bodyMat);\n        head.setTranslateY(-55.0);\n\n        Box visor = new Box(16.0, 5.5, 9.0);\n        visor.setMaterial(eyeMat);\n        visor.setTranslateY(-56.0);\n        visor.setTranslateZ(8.0);\n\n        halo = new Box(12.0, 12.0, 12.0);\n        halo.setMaterial(eyeMat);\n        halo.setTranslateY(-76.0);\n\n        group.getChildren().addAll(body, shoulders, head, visor, halo);\n        group.getTransforms().addAll(translate, rotateY);\n        reset();\n    }\n\n    public Group getGroup() {\n        return group;\n    }\n\n    public double getX() {\n        return x;\n    }\n\n    public double getZ() {\n        return z;\n    }\n\n    public double getYaw() {\n        return yaw;\n    }\n\n    public void reset() {\n        x = spawnX;\n        z = spawnZ;\n        dirX = 1;\n        dirZ = 0;\n        yaw = 90.0;\n        lastDecisionRow = -1;\n        lastDecisionCol = -1;\n        syncTransform(0.0);\n    }\n\n    public void update(double dt, double timeSeconds, double playerX, double playerZ, WorldMap worldMap) {\n        double distToPlayer = Math.hypot(playerX - x, playerZ - z);\n        boolean chasing = distToPlayer < CHASE_RANGE;\n        double speed = chasing ? CHASE_SPEED : PATROL_SPEED;\n\n        int col = (int) Math.floor(x / WorldMap.TILE_SIZE);\n        int row = (int) Math.floor(z / WorldMap.TILE_SIZE);\n        double cx = worldMap.tileCenterX(col);\n        double cz = worldMap.tileCenterZ(row);\n\n        boolean atCenter = Math.abs(x - cx) < 6.0 && Math.abs(z - cz) < 6.0;\n        if (atCenter && (row != lastDecisionRow || col != lastDecisionCol)) {\n            x = cx;\n            z = cz;\n            chooseDirection(row, col, cx, cz, playerX, playerZ, chasing, worldMap);\n            lastDecisionRow = row;\n            lastDecisionCol = col;\n        }\n\n        double nextX = x + dirX * speed * dt;\n        double nextZ = z + dirZ * speed * dt;\n        if (worldMap.collides(nextX, nextZ, RADIUS)) {\n            lastDecisionRow = -1;\n            lastDecisionCol = -1;\n            chooseDirection(row, col, cx, cz, playerX, playerZ, chasing, worldMap);\n            nextX = x + dirX * speed * dt;\n            nextZ = z + dirZ * speed * dt;\n            if (!worldMap.collides(nextX, nextZ, RADIUS)) {\n                x = nextX;\n                z = nextZ;\n            }\n        } else {\n            x = nextX;\n            z = nextZ;\n        }\n\n        double targetYaw = Math.toDegrees(Math.atan2(dirX, dirZ));\n        double diff = ((targetYaw - yaw + 540.0) % 360.0) - 180.0;\n        yaw += diff * Math.min(1.0, dt * 10.0);\n\n        syncTransform(timeSeconds);\n    }\n\n    private void chooseDirection(int row, int col, double cx, double cz,\n                                 double playerX, double playerZ, boolean chasing, WorldMap worldMap) {\n        List<int[]> valid = new ArrayList<>();\n        List<int[]> nonReverse = new ArrayList<>();\n        for (int[] d : CARDINALS) {\n            char cell = worldMap.getCell(row + d[1], col + d[0]);\n            if (cell != '#' && cell != 'P') {\n                valid.add(d);\n                if (!(d[0] == -dirX && d[1] == -dirZ)) {\n                    nonReverse.add(d);\n                }\n            }\n        }\n        List<int[]> candidates = nonReverse.isEmpty() ? valid : nonReverse;\n        if (candidates.isEmpty()) {\n            return;\n        }\n\n        int[] chosen;\n        if (chasing) {\n            chosen = candidates.get(0);\n            double bestDist = Double.MAX_VALUE;\n            for (int[] d : candidates) {\n                double nx = cx + d[0] * WorldMap.TILE_SIZE;\n                double nz = cz + d[1] * WorldMap.TILE_SIZE;\n                double dist = Math.hypot(playerX - nx, playerZ - nz);\n                if (dist < bestDist) {\n                    bestDist = dist;\n                    chosen = d;\n                }\n            }\n        } else {\n            chosen = candidates.get((int) (Math.random() * candidates.size()));\n        }\n        dirX = chosen[0];\n        dirZ = chosen[1];\n    }\n\n    public boolean hitsPlayer(double playerX, double playerZ) {\n        return Math.hypot(playerX - x, playerZ - z) < 34.0;\n    }\n\n    private void syncTransform(double timeSeconds) {\n        translate.setX(x);\n        translate.setY(0.0);\n        translate.setZ(z);\n        rotateY.setAngle(yaw);\n        halo.setTranslateY(-76.0 + Math.sin(timeSeconds * 4.5 + phase) * 3.5);\n        halo.setRotate(timeSeconds * 110.0);\n    }\n}"
+      }
+    },
+    {
+      "id": "create-enemy-manager",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/EnemyManager.java",
+      "payload": {
+        "name": "EnemyManager",
+        "overwrite": true,
+        "packageName": "com.example.walker3d",
+        "imports": [
+          "java.util.ArrayList",
+          "java.util.List",
+          "javafx.scene.Group"
+        ],
+        "rawCode": "public class EnemyManager {\n    private final List<EnemyUnit> enemies = new ArrayList<>();\n\n    public void buildEnemies(Group world, WorldMap worldMap) {\n        enemies.clear();\n        List<double[]> spawns = worldMap.findEnemies();\n        for (int i = 0; i < spawns.size(); i++) {\n            double[] pos = spawns.get(i);\n            EnemyUnit unit = new EnemyUnit(pos[0], pos[1], i * 1.4);\n            enemies.add(unit);\n            world.getChildren().add(unit.getGroup());\n        }\n    }\n\n    public void reset() {\n        for (EnemyUnit unit : enemies) {\n            unit.reset();\n        }\n    }\n\n    public boolean update(double dt, double timeSeconds, double playerX, double playerZ, WorldMap worldMap) {\n        boolean hit = false;\n        for (EnemyUnit unit : enemies) {\n            unit.update(dt, timeSeconds, playerX, playerZ, worldMap);\n            if (unit.hitsPlayer(playerX, playerZ)) {\n                hit = true;\n            }\n        }\n        return hit;\n    }\n\n    public List<EnemyUnit> getEnemies() {\n        return enemies;\n    }\n}"
+      }
+    },
+    {
+      "id": "create-minimap-overlay",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/MiniMapOverlay.java",
+      "payload": {
+        "name": "MiniMapOverlay",
+        "overwrite": true,
+        "packageName": "com.example.walker3d",
+        "imports": [
+          "java.util.List",
+          "javafx.event.Event",
+          "javafx.geometry.Insets",
+          "javafx.geometry.Pos",
+          "javafx.scene.Cursor",
+          "javafx.scene.canvas.Canvas",
+          "javafx.scene.canvas.GraphicsContext",
+          "javafx.scene.control.Label",
+          "javafx.scene.layout.HBox",
+          "javafx.scene.layout.Priority",
+          "javafx.scene.layout.Region",
+          "javafx.scene.layout.StackPane",
+          "javafx.scene.layout.VBox",
+          "javafx.scene.paint.Color",
+          "javafx.scene.shape.ArcType"
+        ],
+        "rawCode": "public class MiniMapOverlay extends StackPane {\n    private static final double MINI_CANVAS_SIZE = 196.0;\n\n    private final Canvas canvas = new Canvas(MINI_CANVAS_SIZE, MINI_CANVAS_SIZE);\n    private final Label titleLabel = new Label(\"Карта [M]\");\n    private final Label actionBadge = new Label(\"⛶\");\n    private final Label legendLabel = new Label(\n            \"● Вы   |   ◆ Кристалл   |   ▲ Страж   |   ◎ Портал   |   Клик или [M] — свернуть\"\n    );\n    private final VBox contentBox;\n\n    private boolean expanded = false;\n\n    public MiniMapOverlay(Runnable onToggle) {\n        titleLabel.setStyle(\"-fx-text-fill: #d8ecff; -fx-font-size: 12px; -fx-font-weight: bold;\");\n        actionBadge.setStyle(\"-fx-text-fill: #7ce2ff; -fx-font-size: 13px; -fx-font-weight: bold;\");\n\n        Region spacer = new Region();\n        HBox.setHgrow(spacer, Priority.ALWAYS);\n        HBox header = new HBox(6, titleLabel, spacer, actionBadge);\n        header.setAlignment(Pos.CENTER_LEFT);\n\n        legendLabel.setStyle(\"-fx-text-fill: #b9d2ee; -fx-font-size: 13px; -fx-font-weight: bold;\");\n        legendLabel.setVisible(false);\n        legendLabel.setManaged(false);\n\n        StackPane canvasHolder = new StackPane(canvas);\n        VBox.setVgrow(canvasHolder, Priority.ALWAYS);\n\n        contentBox = new VBox(6, header, canvasHolder, legendLabel);\n        contentBox.setAlignment(Pos.CENTER);\n        contentBox.setPadding(new Insets(8));\n        getChildren().add(contentBox);\n\n        setCursor(Cursor.HAND);\n        setPickOnBounds(true);\n        setOnMousePressed(Event::consume);\n        setOnMouseDragged(Event::consume);\n        setOnMouseClicked(event -> {\n            onToggle.run();\n            event.consume();\n        });\n\n        applyStyle();\n    }\n\n    public boolean isExpanded() {\n        return expanded;\n    }\n\n    public void toggleExpanded(StackPane parentRoot) {\n        expanded = !expanded;\n        applyStyle();\n        updateLayout(parentRoot);\n    }\n\n    private void applyStyle() {\n        if (expanded) {\n            setStyle(\n                    \"-fx-background-color: rgba(8, 13, 24, 0.78);\"\n                            + \"-fx-background-radius: 14;\"\n                            + \"-fx-border-color: rgba(80, 215, 255, 0.72);\"\n                            + \"-fx-border-width: 2;\"\n                            + \"-fx-border-radius: 14;\"\n            );\n            titleLabel.setText(\"Карта лабиринта (полный экран)\");\n            titleLabel.setStyle(\"-fx-text-fill: #e8f4ff; -fx-font-size: 16px; -fx-font-weight: bold;\");\n            actionBadge.setText(\"✕\");\n            actionBadge.setStyle(\"-fx-text-fill: #7ce2ff; -fx-font-size: 16px; -fx-font-weight: bold;\");\n            legendLabel.setVisible(true);\n            legendLabel.setManaged(true);\n        } else {\n            setStyle(\n                    \"-fx-background-color: rgba(10, 16, 28, 0.56);\"\n                            + \"-fx-background-radius: 10;\"\n                            + \"-fx-border-color: rgba(80, 210, 255, 0.52);\"\n                            + \"-fx-border-width: 1.5;\"\n                            + \"-fx-border-radius: 10;\"\n            );\n            titleLabel.setText(\"Карта [M]\");\n            titleLabel.setStyle(\"-fx-text-fill: #d8ecff; -fx-font-size: 12px; -fx-font-weight: bold;\");\n            actionBadge.setText(\"⛶\");\n            actionBadge.setStyle(\"-fx-text-fill: #7ce2ff; -fx-font-size: 13px; -fx-font-weight: bold;\");\n            legendLabel.setVisible(false);\n            legendLabel.setManaged(false);\n        }\n    }\n\n    public void updateLayout(StackPane parentRoot) {\n        if (expanded) {\n            double rootW = Math.max(parentRoot.getWidth(), 600.0);\n            double rootH = Math.max(parentRoot.getHeight(), 480.0);\n            StackPane.setAlignment(this, Pos.CENTER);\n            StackPane.setMargin(this, new Insets(18));\n            setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);\n            setPrefSize(rootW - 36.0, rootH - 36.0);\n            double size = Math.max(240.0, Math.min(rootW - 84.0, rootH - 120.0));\n            canvas.setWidth(size);\n            canvas.setHeight(size);\n        } else {\n            StackPane.setAlignment(this, Pos.TOP_RIGHT);\n            StackPane.setMargin(this, new Insets(14));\n            setPrefSize(214.0, 238.0);\n            setMaxSize(214.0, 238.0);\n            canvas.setWidth(MINI_CANVAS_SIZE);\n            canvas.setHeight(MINI_CANVAS_SIZE);\n        }\n    }\n\n    public void render(WorldMap worldMap,\n                       double playerX,\n                       double playerZ,\n                       double yaw,\n                       List<double[]> crystalPositions,\n                       boolean[] crystalCollected,\n                       double[] exitPos,\n                       boolean portalActive,\n                       List<EnemyUnit> enemies,\n                       double timeSeconds) {\n        double w = canvas.getWidth();\n        double h = canvas.getHeight();\n        GraphicsContext gc = canvas.getGraphicsContext2D();\n        gc.clearRect(0, 0, w, h);\n\n        int rows = worldMap.getRows();\n        int cols = worldMap.getCols();\n        double mapSize = Math.min(w, h) - 8.0;\n        double cellSize = mapSize / Math.max(rows, cols);\n        double offsetX = (w - cols * cellSize) / 2.0;\n        double offsetY = (h - rows * cellSize) / 2.0;\n        double totalH = rows * cellSize;\n\n        for (int r = 0; r < rows; r++) {\n            for (int c = 0; c < cols; c++) {\n                double x = offsetX + c * cellSize;\n                double y = offsetY + totalH - (r + 1) * cellSize;\n                char cell = worldMap.getCell(r, c);\n                if (cell == '#') {\n                    gc.setFill(Color.rgb(92, 110, 138, 0.85));\n                    gc.fillRect(x, y, cellSize, cellSize);\n                    gc.setStroke(Color.rgb(35, 45, 62, 0.75));\n                    gc.setLineWidth(1.0);\n                    gc.strokeRect(x, y, cellSize, cellSize);\n                } else {\n                    gc.setFill(Color.rgb(22, 32, 50, 0.45));\n                    gc.fillRect(x, y, cellSize, cellSize);\n                    if (cell == 'P') {\n                        gc.setFill(Color.rgb(175, 175, 168, 0.9));\n                        double pr = cellSize * 0.52;\n                        gc.fillOval(x + (cellSize - pr) / 2.0, y + (cellSize - pr) / 2.0, pr, pr);\n                    }\n                }\n            }\n        }\n\n        double exitMapX = offsetX + (exitPos[0] / WorldMap.TILE_SIZE) * cellSize;\n        double exitMapY = offsetY + totalH - (exitPos[1] / WorldMap.TILE_SIZE) * cellSize;\n        double portalRadius = cellSize * (0.34 + 0.05 * Math.sin(timeSeconds * 4.0));\n        gc.setFill(portalActive ? Color.rgb(55, 255, 160, 0.92) : Color.rgb(225, 65, 75, 0.85));\n        gc.fillOval(exitMapX - portalRadius, exitMapY - portalRadius, portalRadius * 2.0, portalRadius * 2.0);\n        gc.setStroke(Color.WHITE);\n        gc.setLineWidth(1.4);\n        gc.strokeOval(exitMapX - portalRadius, exitMapY - portalRadius, portalRadius * 2.0, portalRadius * 2.0);\n\n        for (int i = 0; i < crystalPositions.size(); i++) {\n            if (!crystalCollected[i]) {\n                double[] pos = crystalPositions.get(i);\n                double cx = offsetX + (pos[0] / WorldMap.TILE_SIZE) * cellSize;\n                double cy = offsetY + totalH - (pos[1] / WorldMap.TILE_SIZE) * cellSize;\n                double r = cellSize * 0.25;\n                gc.setFill(Color.rgb(55, 235, 255, 0.95));\n                gc.fillPolygon(\n                        new double[]{cx, cx + r, cx, cx - r},\n                        new double[]{cy - r, cy, cy + r, cy},\n                        4\n                );\n            }\n        }\n\n        for (EnemyUnit enemy : enemies) {\n            double ex = offsetX + (enemy.getX() / WorldMap.TILE_SIZE) * cellSize;\n            double ey = offsetY + totalH - (enemy.getZ() / WorldMap.TILE_SIZE) * cellSize;\n            double er = cellSize * 0.30;\n            double rad = Math.toRadians(enemy.getYaw());\n            double dx = Math.sin(rad);\n            double dy = -Math.cos(rad);\n            double px = -dy;\n            double py = dx;\n            gc.setFill(Color.rgb(255, 75, 75, 0.96));\n            gc.fillPolygon(\n                    new double[]{ex + dx * er, ex - dx * er * 0.75 + px * er * 0.72, ex - dx * er * 0.75 - px * er * 0.72},\n                    new double[]{ey + dy * er, ey - dy * er * 0.75 + py * er * 0.72, ey - dy * er * 0.75 - py * er * 0.72},\n                    3\n            );\n        }\n\n        double playerMapX = offsetX + (playerX / WorldMap.TILE_SIZE) * cellSize;\n        double playerMapY = offsetY + totalH - (playerZ / WorldMap.TILE_SIZE) * cellSize;\n        double yawRad = Math.toRadians(yaw);\n        double fx = Math.sin(yawRad);\n        double fy = -Math.cos(yawRad);\n        double rx = -fy;\n        double ry = fx;\n\n        double fovR = cellSize * 1.45;\n        double centerAngle = -Math.toDegrees(Math.atan2(fy, fx));\n        gc.setFill(Color.rgb(120, 255, 160, 0.24));\n        gc.fillArc(playerMapX - fovR, playerMapY - fovR, fovR * 2.0, fovR * 2.0, centerAngle - 30.0, 60.0, ArcType.ROUND);\n\n        double pr = cellSize * 0.34;\n        gc.setFill(Color.rgb(110, 255, 125, 0.98));\n        gc.fillPolygon(\n                new double[]{playerMapX + fx * pr, playerMapX - fx * pr * 0.7 + rx * pr * 0.72, playerMapX - fx * pr * 0.7 - rx * pr * 0.72},\n                new double[]{playerMapY + fy * pr, playerMapY - fy * pr * 0.7 + ry * pr * 0.72, playerMapY - fy * pr * 0.7 - ry * pr * 0.72},\n                3\n        );\n    }\n}"
+      }
+    },
+    {
+      "id": "walker-add-field-enemy-manager",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "INSTANCE_FIELDS"
+      },
+      "payload": {
+        "type": "EnemyManager",
+        "name": "enemyManager",
+        "initializer": "new EnemyManager()",
+        "modifiers": ["private", "final"],
+        "ifNotExists": true
+      }
+    },
+    {
+      "id": "walker-add-field-minimap",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "INSTANCE_FIELDS"
+      },
+      "payload": {
+        "type": "MiniMapOverlay",
+        "name": "miniMap",
+        "modifiers": ["private"],
+        "ifNotExists": true
+      }
+    },
+    {
+      "id": "walker-add-field-root-pane",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "INSTANCE_FIELDS"
+      },
+      "payload": {
+        "type": "StackPane",
+        "name": "rootPane",
+        "modifiers": ["private"],
+        "ifNotExists": true
+      }
+    },
+    {
+      "id": "walker-add-field-player-hp",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "INSTANCE_FIELDS"
+      },
+      "payload": {
+        "type": "int",
+        "name": "playerHp",
+        "initializer": "3",
+        "modifiers": ["private"],
+        "ifNotExists": true
+      }
+    },
+    {
+      "id": "walker-add-field-invuln-timer",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "INSTANCE_FIELDS"
+      },
+      "payload": {
+        "type": "double",
+        "name": "invulnTimer",
+        "initializer": "0.0",
+        "modifiers": ["private"],
+        "ifNotExists": true
+      }
+    },
+    {
+      "id": "walker-add-field-game-lost",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "INSTANCE_FIELDS"
+      },
+      "payload": {
+        "type": "boolean",
+        "name": "gameLost",
+        "initializer": "false",
+        "modifiers": ["private"],
+        "ifNotExists": true
+      }
+    },
+    {
+      "id": "walker-add-method-toggle-map",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "PRIVATE_METHODS"
+      },
+      "payload": {
+        "name": "toggleMapExpanded",
+        "returnType": "void",
+        "modifiers": ["private"],
+        "ifNotExists": true,
+        "body": "{\n    if (miniMap != null && rootPane != null) {\n        miniMap.toggleExpanded(rootPane);\n        renderMiniMap();\n    }\n}"
+      }
+    },
+    {
+      "id": "walker-add-method-render-minimap",
+      "action": "CREATE",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "placement": {
+        "strategy": "LAST_IN_BLOCK",
+        "block": "PRIVATE_METHODS"
+      },
+      "payload": {
+        "name": "renderMiniMap",
+        "returnType": "void",
+        "modifiers": ["private"],
+        "ifNotExists": true,
+        "body": "{\n    if (miniMap == null) {\n        return;\n    }\n    List<double[]> crystalPositions = new ArrayList<>(crystals.size());\n    boolean[] crystalCollected = new boolean[crystals.size()];\n    for (int i = 0; i < crystals.size(); i++) {\n        CrystalItem item = crystals.get(i);\n        crystalPositions.add(new double[]{item.x, item.z});\n        crystalCollected[i] = item.collected;\n    }\n    miniMap.render(\n            worldMap,\n            playerX,\n            playerZ,\n            yaw,\n            crystalPositions,\n            crystalCollected,\n            worldMap.findExitPosition(),\n            portalActive,\n            enemyManager.getEnemies(),\n            elapsedSeconds\n    );\n}"
+      }
+    },
+    {
+      "id": "walker-modify-build-world",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "target": {
+        "name": "buildWorld"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "playerAvatar = createPlayerAvatar();\n        world.getChildren().add(playerAvatar);",
+            "replace": "playerAvatar = createPlayerAvatar();\n        world.getChildren().add(playerAvatar);\n\n        enemyManager.buildEnemies(world, worldMap);",
+            "mustMatchOnce": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "walker-modify-build-hud",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "target": {
+        "name": "buildHud"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "\"WASD / ↑↓: шаг   |   Мышь (drag) / ← →: поворот   |   Space: прыжок   |   F: фонарь   |   V: вид 1/3 лицо   |   R: заново\"",
+            "replace": "\"WASD / ↑↓: шаг   |   Мышь (drag) / ← →: поворот   |   Space: прыжок   |   F: фонарь   |   V: вид 1/3 лицо   |   M: карта   |   R: заново\"",
+            "mustMatchOnce": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "walker-modify-setup-input",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "target": {
+        "name": "setupInput"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "} else if (code == KeyCode.R) {\n                resetGame();\n            } else if (code == KeyCode.SPACE && playerYOffset == 0.0 && !gameWon) {\n                verticalVelocity = JUMP_VELOCITY;\n            }",
+            "replace": "} else if (code == KeyCode.M) {\n                toggleMapExpanded();\n            } else if (code == KeyCode.R) {\n                resetGame();\n            } else if (code == KeyCode.SPACE && playerYOffset == 0.0 && !gameWon && !gameLost) {\n                verticalVelocity = JUMP_VELOCITY;\n            }",
+            "mustMatchOnce": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "walker-modify-reset-game",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "target": {
+        "name": "resetGame"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "portalActive = false;\n        gameWon = false;",
+            "replace": "portalActive = false;\n        gameWon = false;\n        gameLost = false;\n        playerHp = 3;\n        invulnTimer = 0.0;\n        enemyManager.reset();",
+            "mustMatchOnce": true
+          },
+          {
+            "find": "centerBanner.setVisible(false);\n        syncCameraAndAvatar(0.0);\n        updateHud();",
+            "replace": "centerBanner.setStyle(\n                \"-fx-background-color: rgba(14, 40, 28, 0.88);\"\n                        + \"-fx-text-fill: #8cffc7;\"\n                        + \"-fx-font-size: 24px;\"\n                        + \"-fx-font-weight: bold;\"\n                        + \"-fx-padding: 18 28;\"\n                        + \"-fx-background-radius: 12;\"\n                        + \"-fx-border-color: #42f59b;\"\n                        + \"-fx-border-width: 2;\"\n                        + \"-fx-border-radius: 12;\"\n        );\n        centerBanner.setVisible(false);\n        syncCameraAndAvatar(0.0);\n        renderMiniMap();\n        updateHud();",
+            "mustMatchOnce": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "walker-modify-update",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/ru/borisov/javafx/walker3d/WalkerGameApp.java",
+      "target": {
+        "name": "update",
+        "signature": "(double, double)"
+      },
+      "payload": {
+        "bodyReplacements": [
+          {
+            "find": "if (!gameWon) {\n            elapsedSeconds += dt;\n            handleMovement(dt);\n            handleJump(dt);\n            checkCrystalsAndPortal();\n        }",
+            "replace": "if (!gameWon && !gameLost) {\n            elapsedSeconds += dt;\n            if (invulnTimer > 0.0) {\n                invulnTimer = Math.max(0.0, invulnTimer - dt);\n            }\n            handleMovement(dt);\n            handleJump(dt);\n            checkCrystalsAndPortal();\n            boolean hitByEnemy = enemyManager.update(dt, timeSeconds, playerX, playerZ, worldMap);\n            if (hitByEnemy && invulnTimer <= 0.0) {\n                playerHp--;\n                invulnTimer = 1.6;\n                if (playerHp <= 0) {\n                    gameLost = true;\n                    centerBanner.setStyle(\n                            \"-fx-background-color: rgba(52, 12, 18, 0.90);\"\n                                    + \"-fx-text-fill: #ff9aa2;\"\n                                    + \"-fx-font-size: 24px;\"\n                                    + \"-fx-font-weight: bold;\"\n                                    + \"-fx-padding: 18 28;\"\n                                    + \"-fx-background-radius: 12;\"\n                                    + \"-fx-border-color: #ff4d5a;\"\n                                    + \"-fx-border-width: 2;\"\n                                    + \"-fx-border-radius: 12;\"\n                    );\n                    centerBanner.setText(\"ПОЙМАН СТРАЖЕМ!\\nНажмите R для новой игры\");\n                    centerBanner.setVisible(true);\n                }\n            }\n        }",
+            "mustMatchOnce": true
+          },
+          {
+            "find": "syncCameraAndAvatar(timeSeconds);\n        updateHud();",
+            "replace": "syncCameraAndAvatar(timeSeconds);\n        renderMiniMap();\n        updateHud();",
+            "mustMatchOnce": true
+          }
+        ]
+      }
+    }
+  ]
+}

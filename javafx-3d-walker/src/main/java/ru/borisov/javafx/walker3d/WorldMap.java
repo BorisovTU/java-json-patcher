@@ -11,7 +11,7 @@ public class WorldMap {
 
     public static final double PILLAR_RADIUS = 24.0;
 
-    private static final String[] GRID = { "#############", "#S..#...C...#", "#.#.#.###.#.#", "#.#...#...#.#", "#.###.#.#P#.#", "#...C...#...#", "###.#.###.###", "#...#...C...#", "#.P.###.###.#", "#.#...#...#.#", "#.#.#.#.#.#.#", "#C..#...C..E#", "#############" };
+    private static final String[] GRID = { "#############", "#S..#...C...#", "#.#.#.###.#.#", "#.#..M#...#.#", "#.###.#.#P#.#", "#...C...#...#", "###.#.###.###", "#M..#...C...#", "#.P.###.###.#", "#.#...#..M#.#", "#.#.#.#.#.#.#", "#C..#...C..E#", "#############" };
 
     public int getRows() {
         return GRID.length;
@@ -101,5 +101,17 @@ public class WorldMap {
             }
         }
         return false;
+    }
+    
+    public List<double[]> findEnemies() {
+        List<double[]> list = new ArrayList<>();
+        for (int r = 0; r < getRows(); r++) {
+            for (int c = 0; c < getCols(); c++) {
+                if (getCell(r, c) == 'M') {
+                    list.add(new double[] { tileCenterX(c), tileCenterZ(r) });
+                }
+            }
+        }
+        return list;
     }
 }

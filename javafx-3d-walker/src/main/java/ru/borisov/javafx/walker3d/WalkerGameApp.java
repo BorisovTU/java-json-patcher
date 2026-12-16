@@ -127,6 +127,18 @@ public class WalkerGameApp extends Application {
 
     private double lastMouseY;
 
+private final EnemyManager enemyManager = new EnemyManager();
+
+private MiniMapOverlay miniMap;
+
+private StackPane rootPane;
+
+private int playerHp = 3;
+
+private double invulnTimer = 0.0;
+
+private boolean gameLost = false;
+
     @Override
     public void start(Stage stage) {
         Group worldRoot = buildWorld();
@@ -138,11 +150,20 @@ public class WalkerGameApp extends Application {
         subScene.setFill(Color.rgb(12, 16, 26));
         subScene.setCamera(camera);
         StackPane root = new StackPane();
+        rootPane = root;
         root.getChildren().add(subScene);
         subScene.widthProperty().bind(root.widthProperty());
         subScene.heightProperty().bind(root.heightProperty());
+
         VBox hud = buildHud();
-        root.getChildren().add(hud);
+        miniMap = new MiniMapOverlay(() -> {
+            toggleMapExpanded();
+            root.requestFocus();
+        });
+        root.getChildren().addAll(hud, miniMap);
+        root.widthProperty().addListener((obs, oldVal, newVal) -> miniMap.updateLayout(root));
+        root.heightProperty().addListener((obs, oldVal, newVal) -> miniMap.updateLayout(root));
+        miniMap.updateLayout(root);
         resetGame();
         Scene scene = new Scene(root, 1100, 720);
         setupInput(scene, root);
@@ -210,6 +231,7 @@ public class WalkerGameApp extends Application {
         world.getChildren().add(portal);
         playerAvatar = createPlayerAvatar();
         world.getChildren().add(playerAvatar);
+        enemyManager.buildEnemies(world, worldMap);
         AmbientLight ambient = new AmbientLight(Color.rgb(58, 66, 84));
         playerLight = new PointLight(Color.rgb(255, 232, 190));
         playerLight.setConstantAttenuation(0.65);
@@ -310,7 +332,7 @@ public class WalkerGameApp extends Application {
     private VBox buildHud() {
         statusLabel = new Label();
         statusLabel.setStyle("-fx-background-color: rgba(10, 14, 24, 0.72);" + "-fx-text-fill: #eef4ff;" + "-fx-font-size: 15px;" + "-fx-font-weight: bold;" + "-fx-padding: 10 14;" + "-fx-background-radius: 8;");
-        hintLabel = new Label("WASD / ↑↓: шаг   |   Мышь (drag) / ← →: поворот   |   Space: прыжок   |   F: фонарь   |   V: вид 1/3 лицо   |   R: заново");
+        hintLabel = new Label("WASD / ↑↓: шаг   |   Мышь (drag) / ← →: поворот   |   Space: прыжок   |   F: фонарь   |   V: вид 1/3 лицо   |   M: карта   |   R: заново");
         hintLabel.setStyle("-fx-background-color: rgba(10, 14, 24, 0.72);" + "-fx-text-fill: #b9c7df;" + "-fx-font-size: 13px;" + "-fx-padding: 8 14;" + "-fx-background-radius: 8;");
         HBox topBar = new HBox(statusLabel);
         topBar.setAlignment(Pos.TOP_LEFT);
@@ -332,7 +354,7 @@ public class WalkerGameApp extends Application {
     }
 
     private void setupInput(Scene scene, StackPane root) {
-        scene.setOnKeyPressed(event -> {
+        scene.setOnKeyPressed( event -> {
             KeyCode code = event.getCode();
             pressedKeys.add(code);
             if (code == KeyCode.F) {
@@ -343,19 +365,21 @@ public class WalkerGameApp extends Application {
                 thirdPerson = !thirdPerson;
                 playerAvatar.setVisible(thirdPerson);
                 updateHud();
+            } else if (code == KeyCode.M) {
+                toggleMapExpanded();
             } else if (code == KeyCode.R) {
                 resetGame();
-            } else if (code == KeyCode.SPACE && playerYOffset == 0.0 && !gameWon) {
+            } else if (code == KeyCode.SPACE && playerYOffset == 0.0 && !gameWon && !gameLost) {
                 verticalVelocity = JUMP_VELOCITY;
             }
         });
-        scene.setOnKeyReleased(event -> pressedKeys.remove(event.getCode()));
-        root.setOnMousePressed(event -> {
+        scene.setOnKeyReleased( event -> pressedKeys.remove(event.getCode()));
+        root.setOnMousePressed( event -> {
             root.requestFocus();
             lastMouseX = event.getSceneX();
             lastMouseY = event.getSceneY();
         });
-        root.setOnMouseDragged(event -> {
+        root.setOnMouseDragged( event -> {
             double dx = event.getSceneX() - lastMouseX;
             double dy = event.getSceneY() - lastMouseY;
             lastMouseX = event.getSceneX();
@@ -378,23 +402,43 @@ public class WalkerGameApp extends Application {
         collectedCount = 0;
         portalActive = false;
         gameWon = false;
+        gameLost = false;
+        playerHp = 3;
+        invulnTimer = 0.0;
+        enemyManager.reset();
         for (CrystalItem item : crystals) {
             item.collected = false;
             item.orb.setVisible(true);
         }
         portalCore.setMaterial(TextureFactory.createPortalCoreMaterial(false));
         portalLight.setColor(Color.rgb(220, 60, 70));
+        centerBanner.setStyle("-fx-background-color: rgba(14, 40, 28, 0.88);" + "-fx-text-fill: #8cffc7;" + "-fx-font-size: 24px;" + "-fx-font-weight: bold;" + "-fx-padding: 18 28;" + "-fx-background-radius: 12;" + "-fx-border-color: #42f59b;" + "-fx-border-width: 2;" + "-fx-border-radius: 12;");
         centerBanner.setVisible(false);
         syncCameraAndAvatar(0.0);
+        renderMiniMap();
         updateHud();
     }
 
     private void update(double dt, double timeSeconds) {
-        if (!gameWon) {
+        if (!gameWon && !gameLost) {
             elapsedSeconds += dt;
+            if (invulnTimer > 0.0) {
+                invulnTimer = Math.max(0.0, invulnTimer - dt);
+            }
             handleMovement(dt);
             handleJump(dt);
             checkCrystalsAndPortal();
+            boolean hitByEnemy = enemyManager.update(dt, timeSeconds, playerX, playerZ, worldMap);
+            if (hitByEnemy && invulnTimer <= 0.0) {
+                playerHp--;
+                invulnTimer = 1.6;
+                if (playerHp <= 0) {
+                    gameLost = true;
+                    centerBanner.setStyle("-fx-background-color: rgba(52, 12, 18, 0.90);" + "-fx-text-fill: #ff9aa2;" + "-fx-font-size: 24px;" + "-fx-font-weight: bold;" + "-fx-padding: 18 28;" + "-fx-background-radius: 12;" + "-fx-border-color: #ff4d5a;" + "-fx-border-width: 2;" + "-fx-border-radius: 12;");
+                    centerBanner.setText("ПОЙМАН СТРАЖЕМ!\nНажмите R для новой игры");
+                    centerBanner.setVisible(true);
+                }
+            }
         }
         for (int i = 0; i < crystals.size(); i++) {
             CrystalItem item = crystals.get(i);
@@ -409,6 +453,7 @@ public class WalkerGameApp extends Application {
         portalCore.setScaleY(pulse);
         portalCore.setScaleZ(pulse);
         syncCameraAndAvatar(timeSeconds);
+        renderMiniMap();
         updateHud();
     }
 
@@ -528,8 +573,34 @@ public class WalkerGameApp extends Application {
         String portalState = portalActive ? "ОТКРЫТ (идите к выходу!)" : "закрыт";
         String camMode = thirdPerson ? "3-е лицо" : "1-е лицо";
         String lampState = flashlightOn ? "ВКЛ" : "ВЫКЛ";
-        statusLabel.setText(String.format("Кристаллы: %d / %d   |   Портал: %s   |   Камера: %s   |   Фонарь: %s   |   Время: %.1f с", collectedCount, crystals.size(), portalState, camMode, lampState, elapsedSeconds));
+        String hearts = "♥".repeat(Math.max(0, playerHp)) + "♡".repeat(Math.max(0, 3 - playerHp));
+        String alert = invulnTimer > 0.0 ? "   |   УДАР!" : "";
+        statusLabel.setText(String.format(
+                "HP: %s   |   Кристаллы: %d / %d   |   Портал: %s   |   Камера: %s   |   Фонарь: %s   |   Время: %.1f с%s",
+                hearts, collectedCount, crystals.size(), portalState, camMode, lampState, elapsedSeconds, alert
+        ));
     }
+
+private void toggleMapExpanded() {
+    if (miniMap != null && rootPane != null) {
+        miniMap.toggleExpanded(rootPane);
+        renderMiniMap();
+    }
+}
+
+private void renderMiniMap() {
+    if (miniMap == null) {
+        return;
+    }
+    List<double[]> crystalPositions = new ArrayList<>(crystals.size());
+    boolean[] crystalCollected = new boolean[crystals.size()];
+    for (int i = 0; i < crystals.size(); i++) {
+        CrystalItem item = crystals.get(i);
+        crystalPositions.add(new double[] { item.x, item.z });
+        crystalCollected[i] = item.collected;
+    }
+    miniMap.render(worldMap, playerX, playerZ, yaw, crystalPositions, crystalCollected, worldMap.findExitPosition(), portalActive, enemyManager.getEnemies(), elapsedSeconds);
+}
 
     public static void main(String[] args) {
         launch(args);

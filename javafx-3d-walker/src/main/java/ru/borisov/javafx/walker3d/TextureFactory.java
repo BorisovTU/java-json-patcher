@@ -116,4 +116,18 @@ public final class TextureFactory {
         material.setSpecularPower(64.0);
         return material;
     }
+    
+    public static PhongMaterial createEnemyBodyMaterial() {
+        PhongMaterial material = new PhongMaterial(Color.rgb(185, 34, 48));
+        material.setSpecularColor(Color.rgb(255, 145, 145));
+        material.setSpecularPower(36.0);
+        return material;
+    }
+    
+    public static PhongMaterial createEnemyEyeMaterial() {
+        PhongMaterial material = new PhongMaterial(Color.rgb(255, 190, 35));
+        material.setSpecularColor(Color.WHITE);
+        material.setSpecularPower(80.0);
+        return material;
+    }
 }
