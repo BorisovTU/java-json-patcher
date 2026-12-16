@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Рефакторинг перегрузки по типу параметра, вложенного класса Outer.Inner и перенос внешнего класса с обновлением catch/instanceof/record-pattern",
+  "preserveFormatting": true,
+  "changes": [
+    {
+      "id": "rename-int-overload",
+      "action": "MODIFY",
+      "targetType": "JAVA_METHOD",
+      "filePath": "src/main/java/com/legacy/Service.java",
+      "target": { "enclosingType": "Service", "name": "process", "signature": "(int)" },
+      "payload": { "newName": "processCode" }
+    },
+    {
+      "id": "rename-nested-item",
+      "action": "MODIFY",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/legacy/Service.java",
+      "target": { "enclosingType": "Service", "name": "Item" },
+      "payload": { "newName": "Entry" }
+    },
+    {
+      "id": "move-rename-service",
+      "action": "MODIFY",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/legacy/Service.java",
+      "target": { "enclosingType": "Service" },
+      "payload": { "newName": "Engine", "moveToPackage": "com.v2" }
+    },
+    {
+      "id": "move-rename-error",
+      "action": "MODIFY",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/legacy/LegacyError.java",
+      "target": { "enclosingType": "LegacyError" },
+      "payload": { "newName": "DomainError", "moveToPackage": "com.v2" }
+    },
+    {
+      "id": "move-rename-pair-token",
+      "action": "MODIFY",
+      "targetType": "JAVA_TYPE",
+      "filePath": "src/main/java/com/legacy/PairToken.java",
+      "target": { "enclosingType": "PairToken" },
+      "payload": { "newName": "CoordPair", "moveToPackage": "com.v2" }
+    }
+  ]
+}

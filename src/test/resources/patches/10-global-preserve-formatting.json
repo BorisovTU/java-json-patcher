@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Глобальный preserveFormatting в корне патча и локальное переопределение false",
+  "preserveFormatting": true,
+  "changes": [
+    {
+      "id": "add-field-preserve",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/com/style/FormattedService.java",
+      "target": { "enclosingType": "FormattedService" },
+      "payload": {
+        "modifiers": ["private", "final"],
+        "type": "int",
+        "name": "bonus",
+        "initializer": "5"
+      }
+    },
+    {
+      "id": "add-method-doc-preserve",
+      "action": "CREATE",
+      "targetType": "JAVA_COMMENT",
+      "filePath": "src/main/java/com/style/FormattedService.java",
+      "target": { "enclosingType": "FormattedService", "name": "compute", "signature": "(int)" },
+      "payload": {
+        "scope": "METHOD",
+        "kind": "JAVADOC",
+        "text": "Computes result."
+      }
+    },
+    {
+      "id": "insert-stmt-preserve",
+      "action": "MODIFY",
+      "targetType": "JAVA_STATEMENT",
+      "filePath": "src/main/java/com/style/FormattedService.java",
+      "target": { "enclosingType": "FormattedService", "name": "compute", "signature": "(int)" },
+      "payload": {
+        "operation": "INSERT_BEFORE",
+        "statementMatch": "return value",
+        "code": "value += bonus;"
+      }
+    },
+    {
+      "id": "modify-module-preserve",
+      "action": "MODIFY",
+      "targetType": "JAVA_MODULE",
+      "filePath": "src/main/java/module-info.java",
+      "payload": {
+        "addRequires": ["java.logging"]
+      }
+    },
+    {
+      "id": "override-preserve-false",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/com/style/Reformatted.java",
+      "target": { "enclosingType": "Reformatted" },
+      "payload": {
+        "preserveFormatting": false,
+        "modifiers": ["private"],
+        "type": "int",
+        "name": "added",
+        "initializer": "2"
+      }
+    }
+  ]
+}

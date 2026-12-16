@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Патч для проверки сохранения UTF-8 BOM, CRLF, отката при таймауте --verify-cmd и отчёта --json",
+  "changes": [
+    {
+      "id": "bom-java-add-field",
+      "action": "CREATE",
+      "targetType": "JAVA_FIELD",
+      "filePath": "src/main/java/com/bom/BomBean.java",
+      "target": { "enclosingType": "BomBean" },
+      "payload": {
+        "preserveFormatting": true,
+        "modifiers": ["private", "final"],
+        "type": "String",
+        "name": "tag",
+        "initializer": "\"ok\""
+      }
+    },
+    {
+      "id": "bom-props-modify",
+      "action": "MODIFY",
+      "targetType": "PROPERTIES_FILE",
+      "filePath": "src/main/resources/app.properties",
+      "payload": {
+        "set": { "app.status": "ready" }
+      }
+    },
+    {
+      "id": "bom-text-modify",
+      "action": "MODIFY",
+      "targetType": "TEXT_FILE",
+      "filePath": "README.txt",
+      "payload": {
+        "append": "verified\n"
+      }
+    }
+  ]
+}
