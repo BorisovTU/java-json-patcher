@@ -92,6 +92,35 @@ public class AstHelper {
         return Boolean.parseBoolean(String.valueOf(raw));
     }
 
+    public Map<String, String> asStringMap(Object raw) {
+        if (raw == null) {
+            return Map.of();
+        }
+        if (!(raw instanceof Map<?, ?> m)) {
+            throw new IllegalArgumentException("Expected map");
+        }
+        Map<String, String> res = new LinkedHashMap<>();
+        m.forEach((k, v) -> res.put(String.valueOf(k), v == null ? null : String.valueOf(v)));
+        return res;
+    }
+
+    public void addImportIfAbsent(
+            CompilationUnit cu, String rawName, boolean isStatic, boolean wildcard, boolean isModule) {
+        String clean = rawName.endsWith(".*") ? rawName.substring(0, rawName.length() - 2) : rawName;
+        boolean exists = cu.getImports().stream().anyMatch(i ->
+                i.getNameAsString().equals(clean)
+                        && i.isStatic() == isStatic
+                        && i.isAsterisk() == wildcard
+                        && i.isModule() == isModule);
+        if (!exists) {
+            cu.addImport(clean, isStatic, wildcard, isModule);
+        }
+    }
+
+    public void addImportIfAbsent(CompilationUnit cu, PatchModels.ImportSpec imp) {
+        addImportIfAbsent(cu, imp.name, imp.isStatic, imp.wildcard, imp.isModule);
+    }
+
     public Integer asInteger(Object raw) {
         if (raw == null)
             return null;
@@ -581,7 +610,12 @@ public class AstHelper {
             } else if (r.mustMatchOnce) {
                 current = replaceSingleOccurrence(current, r);
             } else if (r.regex) {
-                current = current.replaceAll(r.find, r.replace);
+                Pattern p = Pattern.compile(r.find);
+                Matcher m = p.matcher(current);
+                if (!m.find()) {
+                    throw new IllegalArgumentException("Fragment not found for replacement: " + r.find);
+                }
+                current = m.replaceAll(r.replace);
             } else {
                 if (!current.contains(r.find)) {
                     throw new IllegalArgumentException("Fragment not found for replacement: " + r.find);
@@ -619,15 +653,16 @@ public class AstHelper {
         while (m.find()) {
             count++;
             if (count == r.occurrence) {
-                String replacement = r.regex ? resolveRegexReplacement(m, r.replace) : r.replace;
-                return source.substring(0, m.start()) + replacement + source.substring(m.end());
+                if (r.regex) {
+                    StringBuilder sb = new StringBuilder();
+                    m.appendReplacement(sb, r.replace);
+                    m.appendTail(sb);
+                    return sb.toString();
+                }
+                return source.substring(0, m.start()) + r.replace + source.substring(m.end());
             }
         }
         throw new IllegalArgumentException("Occurrence #" + r.occurrence + " not found (found " + count + ") for: " + r.find);
-    }
-
-    private String resolveRegexReplacement(Matcher matched, String replaceTemplate) {
-        return Pattern.compile(matched.pattern().pattern(), matched.pattern().flags()).matcher(matched.group()).replaceFirst(replaceTemplate);
     }
 
     public void removeUnusedImports(CompilationUnit cu) {

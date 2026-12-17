@@ -87,6 +87,9 @@ public class YamlFileProcessor {
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield "SKIPPED missing YAML file: " + op.filePath;
+                    }
                     throw new IllegalStateException("YAML file not found for deletion: " + targetFile);
                 }
                 workspace.delete(targetFile);
@@ -97,14 +100,33 @@ public class YamlFileProcessor {
 
     private String applyStructuralChangesPreservingComments(String current, Map<String, Object> payload) {
         Yaml yaml = createCommentAwareYaml();
-        Node composed = yaml.compose(new StringReader(current));
+        List<Node> docs = new ArrayList<>();
+        for (Node n : yaml.composeAll(new StringReader(current))) {
+            docs.add(n);
+        }
+
+        Integer docIdxObj = ast.asInteger(payload.get("documentIndex"));
+        int docIdx = docIdxObj != null ? docIdxObj : 0;
+
+        if (docs.isEmpty()) {
+            if (docIdx != 0) {
+                throw new IllegalArgumentException("YAML documentIndex " + docIdx + " out of bounds (documents=0)");
+            }
+            docs.add(new MappingNode(Tag.MAP, new ArrayList<>(), DumperOptions.FlowStyle.BLOCK));
+        } else if (docIdx < 0 || docIdx >= docs.size()) {
+            throw new IllegalArgumentException(
+                    "YAML documentIndex " + docIdx + " out of bounds (documents=" + docs.size() + ")");
+        }
+
+        Node targetDoc = docs.get(docIdx);
         MappingNode root;
-        if (composed == null || (composed instanceof ScalarNode sn && Tag.NULL.equals(sn.getTag()))) {
+        if (targetDoc == null || (targetDoc instanceof ScalarNode sn && Tag.NULL.equals(sn.getTag()))) {
             root = new MappingNode(Tag.MAP, new ArrayList<>(), DumperOptions.FlowStyle.BLOCK);
-        } else if (composed instanceof MappingNode mn) {
+            docs.set(docIdx, root);
+        } else if (targetDoc instanceof MappingNode mn) {
             root = mn;
         } else {
-            throw new IllegalArgumentException("Expected YAML mapping/object at root");
+            throw new IllegalArgumentException("Expected YAML mapping/object at root of document #" + docIdx);
         }
 
         if (payload.containsKey("merge")) {
@@ -118,15 +140,32 @@ public class YamlFileProcessor {
             asMap(payload.get("set")).forEach((path, val) -> setByPath(yaml, root, path, val));
         }
         if (payload.containsKey("appendToList")) {
-            asMap(payload.get("appendToList")).forEach((path, items) -> appendToList(yaml, root, path, items));
+            boolean allowDuplicates = Boolean.TRUE.equals(ast.asBoolean(payload.get("allowDuplicates")));
+            asMap(payload.get("appendToList"))
+                    .forEach((path, items) -> appendToList(yaml, root, path, items, allowDuplicates));
         }
         for (String rmPath : ast.asStringList(payload.get("remove"))) {
             removeByPath(root, rmPath);
         }
 
-        StringWriter sw = new StringWriter();
-        yaml.serialize(root, sw);
-        return sw.toString();
+        if (docs.size() == 1) {
+            StringWriter sw = new StringWriter();
+            yaml.serialize(docs.get(0), sw);
+            return sw.toString();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < docs.size(); i++) {
+            if (i > 0) {
+                if (!sb.toString().endsWith("\n")) {
+                    sb.append("\n");
+                }
+                sb.append("---\n");
+            }
+            StringWriter sw = new StringWriter();
+            yaml.serialize(docs.get(i), sw);
+            sb.append(sw);
+        }
+        return sb.toString();
     }
 
     private Yaml createCommentAwareYaml() {
@@ -178,7 +217,7 @@ public class YamlFileProcessor {
         }
     }
 
-    private void appendToList(Yaml yaml, MappingNode root, String path, Object itemsObj) {
+    private void appendToList(Yaml yaml, MappingNode root, String path, Object itemsObj, boolean allowDuplicates) {
         List<String> segments = splitPath(path);
         MappingNode parent = navigateToParent(yaml, root, segments, true);
         String leaf = segments.get(segments.size() - 1);
@@ -205,10 +244,10 @@ public class YamlFileProcessor {
         List<?> items = (itemsObj instanceof List<?> list) ? list : List.of(itemsObj);
         for (Object item : items) {
             Node itemNode = yaml.represent(item);
-            boolean exists = seq.getValue().stream().anyMatch(n -> nodesEqual(n, itemNode));
-            if (!exists) {
-                seq.getValue().add(itemNode);
+            if (!allowDuplicates && seq.getValue().stream().anyMatch(n -> nodesEqual(n, itemNode))) {
+                continue;
             }
+            seq.getValue().add(itemNode);
         }
     }
 
@@ -320,6 +359,7 @@ public class YamlFileProcessor {
         if (path.startsWith("/")) {
             return Arrays.stream(path.substring(1).split("/"))
                     .filter(s -> !s.isEmpty())
+                    .map(s -> s.replace("~1", "/").replace("~0", "~"))
                     .toList();
         }
         return Arrays.stream(path.split("\\."))

@@ -88,6 +88,9 @@ public class TextFileProcessor {
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield "SKIPPED missing file: " + op.filePath;
+                    }
                     throw new IllegalStateException("File not found for deletion: " + targetFile);
                 }
                 workspace.delete(targetFile);

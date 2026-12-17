@@ -52,6 +52,12 @@ public class JavaCommentProcessor {
     public String apply(
             Path file, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
             throws IOException {
+        return applyResult(file, op, workspace, defaultPreserveFormatting).toLegacyString();
+    }
+
+    public OperationResult applyResult(
+            Path file, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
+            throws IOException {
         if (!workspace.exists(file)) {
             throw new IllegalStateException("Java file not found: " + file);
         }
@@ -71,9 +77,7 @@ public class JavaCommentProcessor {
         );
 
         workspace.writeString(file, result.rendered());
-        return result.fallbackWarning() == null
-                ? result.result()
-                : result.result() + result.fallbackWarning();
+        return OperationResult.ofWarning(result.result(), result.fallbackWarning());
     }
 
     private Node resolveCommentTarget(
@@ -158,71 +162,12 @@ public class JavaCommentProcessor {
         if (anchor == null || anchor.isBlank()) {
             throw new IllegalArgumentException("scope=STATEMENT requires payload.statementMatch");
         }
-        BlockStmt body = resolveCallableOrInitializerBody(owner, target, payload);
-        String finalAnchor = anchor;
-        List<Statement> candidates = body.findAll(Statement.class).stream()
-                .filter(s -> !(s instanceof BlockStmt))
-                .filter(s -> s.toString().contains(finalAnchor))
-                .filter(s -> s.getChildNodes().stream()
-                        .noneMatch(child -> hasMatchingStatementDescendant(child, finalAnchor)))
-                .toList();
-        if (candidates.isEmpty()) {
-            throw new IllegalStateException("Statement matching '" + anchor + "' not found");
-        }
+        BlockStmt body = JavaBodyResolver.resolveCallableOrInitializerBody(
+                ast, javaPatchProcessor, owner, target, payload).body();
         Integer stmtIdx = payload.containsKey("statementIndex")
                 ? ast.asInteger(payload.get("statementIndex"))
                 : target.statementIndex;
-        int idx = stmtIdx != null ? stmtIdx : 0;
-        if (idx < 0 || idx >= candidates.size()) {
-            throw new IllegalStateException(
-                    "Statement index " + idx + " out of bounds for '" + anchor + "' (matches=" + candidates.size() + ")");
-        }
-        return candidates.get(idx);
-    }
-
-    private boolean hasMatchingStatementDescendant(Node node, String anchor) {
-        if (node instanceof Statement s && !(s instanceof BlockStmt) && s.toString().contains(anchor)) {
-            return true;
-        }
-        for (Node child : node.getChildNodes()) {
-            if (hasMatchingStatementDescendant(child, anchor)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private BlockStmt resolveCallableOrInitializerBody(
-            MemberContainer owner, TargetSpec target, Map<String, Object> payload) {
-        if ("<clinit>".equals(target.name)) {
-            List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, true);
-            int idx = target.index != null ? target.index : 0;
-            if (idx < 0 || idx >= inits.size()) {
-                throw new IllegalStateException("Static initializer not found at index " + idx);
-            }
-            return inits.get(idx).getBody();
-        }
-        String ownerSimple = owner.typeDeclaration() != null ? owner.typeDeclaration().getNameAsString() : null;
-        if ("<init>".equals(target.name) || (target.name != null && target.name.equals(ownerSimple))) {
-            if (Boolean.TRUE.equals(ast.asBoolean(payload.get("compact")))) {
-                return owner.members().stream()
-                        .filter(m -> m instanceof CompactConstructorDeclaration)
-                        .map(m -> ((CompactConstructorDeclaration) m).getBody())
-                        .findFirst()
-                        .orElseThrow(() -> new IllegalStateException("Compact constructor not found"));
-            }
-            return javaPatchProcessor.findConstructorPublic(owner, target.signature).getBody();
-        }
-        if ("<init-block>".equals(target.name)) {
-            List<InitializerDeclaration> inits = javaPatchProcessor.findInitializersPublic(owner, false);
-            int idx = target.index != null ? target.index : 0;
-            if (idx < 0 || idx >= inits.size()) {
-                throw new IllegalStateException("Instance initializer not found at index " + idx);
-            }
-            return inits.get(idx).getBody();
-        }
-        MethodDeclaration md = javaPatchProcessor.findMethodPublic(owner, target.name, target.signature);
-        return md.getBody().orElseThrow(() -> new IllegalStateException("Method has no body"));
+        return JavaBodyResolver.resolveStatementTarget(body, anchor, stmtIdx);
     }
 
     private String formatJavadocContent(String text, Node targetNode) {

@@ -4,35 +4,18 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.PackageDeclaration;
-import com.github.javaparser.ast.body.AnnotationMemberDeclaration;
 import com.github.javaparser.ast.body.CallableDeclaration;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.ConstructorDeclaration;
-import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.Parameter;
-import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
-import com.github.javaparser.ast.comments.Comment;
-import com.github.javaparser.ast.comments.JavadocComment;
-import com.github.javaparser.ast.comments.MarkdownComment;
-import com.github.javaparser.ast.comments.TraditionalJavadocComment;
 import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.expr.ArrayCreationExpr;
-import com.github.javaparser.ast.expr.CastExpr;
-import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
-import com.github.javaparser.ast.expr.InstanceOfExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.Name;
 import com.github.javaparser.ast.expr.NameExpr;
-import com.github.javaparser.ast.expr.ObjectCreationExpr;
-import com.github.javaparser.ast.expr.PatternExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.expr.TypeExpr;
@@ -42,15 +25,9 @@ import com.github.javaparser.ast.modules.ModuleExportsDirective;
 import com.github.javaparser.ast.modules.ModuleOpensDirective;
 import com.github.javaparser.ast.modules.ModuleProvidesDirective;
 import com.github.javaparser.ast.modules.ModuleUsesDirective;
-import com.github.javaparser.ast.stmt.CatchClause;
-import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
-import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchEntry;
 import com.github.javaparser.ast.stmt.SwitchStmt;
-import com.github.javaparser.ast.stmt.TryStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
-import com.github.javaparser.ast.type.ReferenceType;
-import com.github.javaparser.ast.type.TypeParameter;
 import com.github.javaparser.resolution.declarations.ResolvedEnumConstantDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
@@ -65,14 +42,11 @@ import ru.borisov.console.engine.SymbolSolverSupport.SolverSession;
 import ru.borisov.console.model.PatchModels.ParameterSpec;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 public class ProjectReferenceUpdater {
 
@@ -87,6 +61,10 @@ public class ProjectReferenceUpdater {
 
     private final AstHelper ast;
     private final JavaFormattingSupport formattingSupport;
+    private final AstTypeRewriter typeRewriter;
+    private final JavadocReferenceUpdater javadocUpdater;
+    private final NonJavaReferenceUpdater nonJavaUpdater;
+    private final List<String> lastWarnings = new ArrayList<>();
 
     public ProjectReferenceUpdater(AstHelper ast) {
         this(ast, new JavaFormattingSupport(ast));
@@ -95,6 +73,18 @@ public class ProjectReferenceUpdater {
     public ProjectReferenceUpdater(AstHelper ast, JavaFormattingSupport formattingSupport) {
         this.ast = ast;
         this.formattingSupport = formattingSupport;
+        this.typeRewriter = new AstTypeRewriter(ast);
+        this.javadocUpdater = new JavadocReferenceUpdater();
+        this.nonJavaUpdater = new NonJavaReferenceUpdater();
+    }
+
+    public List<String> consumeWarnings() {
+        if (lastWarnings.isEmpty()) {
+            return List.of();
+        }
+        List<String> copy = List.copyOf(lastWarnings);
+        lastWarnings.clear();
+        return copy;
     }
 
     public List<Path> updateReferences(
@@ -124,7 +114,7 @@ public class ProjectReferenceUpdater {
         FqnParts oldParts = splitFqn(oldFqn);
         FqnParts newParts = splitFqn(newFqn);
 
-        Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
+        Set<Path> javaFiles = JavaSourcePathResolver.collectProjectJavaFiles(projectRoot, workspace);
         List<Path> updatedFiles = new ArrayList<>();
 
         try (SolverSession session = openSolverSessionSafe(projectRoot, workspace, classpathEntries)) {
@@ -134,6 +124,9 @@ public class ProjectReferenceUpdater {
                     continue;
                 }
                 String src = workspace.readString(file);
+                if (!mightReferenceType(src, oldParts)) {
+                    continue;
+                }
                 boolean modified = applyCuTransform(
                         file,
                         src,
@@ -150,7 +143,8 @@ public class ProjectReferenceUpdater {
         }
 
         if (updateConfigs) {
-            updatedFiles.addAll(updateNonJavaReferences(projectRoot, workspace, oldFqn, newFqn, false));
+            updatedFiles.addAll(nonJavaUpdater.updateNonJavaReferences(
+                    projectRoot, workspace, oldFqn, newFqn, false, true));
         }
         return updatedFiles;
     }
@@ -192,8 +186,9 @@ public class ProjectReferenceUpdater {
 
         List<String> expectedParamTypes = parseSignatureParamTypes(oldSignature);
         Integer expectedOldArgCount = expectedParamTypes != null ? expectedParamTypes.size() : null;
-        String ownerSimple = simpleNameOf(ownerFqn);
-        Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
+        FqnParts ownerParts = splitFqn(ownerFqn);
+        String ownerSimple = ownerParts.simpleName();
+        Set<Path> javaFiles = JavaSourcePathResolver.collectProjectJavaFiles(projectRoot, workspace);
         List<Path> updated = new ArrayList<>();
 
         try (SolverSession session = openSolverSessionSafe(projectRoot, workspace, classpathEntries)) {
@@ -203,9 +198,13 @@ public class ProjectReferenceUpdater {
                     continue;
                 }
                 String src = workspace.readString(file);
+                if (!src.contains(oldMethodName)) {
+                    continue;
+                }
                 boolean changed = applyCuTransform(file, src, workspace, solverParser, preserveFormatting, cu -> {
                     boolean mod = false;
                     boolean insideOwnerCu = cuDeclaresType(cu, ownerFqn);
+                    boolean importsOwner = cuImportsOrSamePackage(cu, ownerFqn);
                     boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic()
                             && (i.getNameAsString().equals(ownerFqn + "." + oldMethodName)
                             || i.getNameAsString().equals(ownerFqn)));
@@ -296,7 +295,9 @@ public class ProjectReferenceUpdater {
                             }
                         }
 
-                        mod |= updateMemberDocComments(cu, oldMethodName, effectiveNewName);
+                        mod |= javadocUpdater.updateMemberDocComments(
+                                cu, ownerFqn, ownerSimple, ownerParts.typeChain(),
+                                insideOwnerCu, importsOwner, oldMethodName, effectiveNewName);
                     }
                     return mod;
                 });
@@ -333,8 +334,9 @@ public class ProjectReferenceUpdater {
         if (ownerFqn == null || ownerFqn.isBlank() || oldName == null || newName == null || oldName.equals(newName)) {
             return List.of();
         }
-        String ownerSimple = simpleNameOf(ownerFqn);
-        Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
+        FqnParts ownerParts = splitFqn(ownerFqn);
+        String ownerSimple = ownerParts.simpleName();
+        Set<Path> javaFiles = JavaSourcePathResolver.collectProjectJavaFiles(projectRoot, workspace);
         List<Path> updated = new ArrayList<>();
 
         try (SolverSession session = openSolverSessionSafe(projectRoot, workspace, classpathEntries)) {
@@ -344,9 +346,13 @@ public class ProjectReferenceUpdater {
                     continue;
                 }
                 String src = workspace.readString(file);
+                if (!src.contains(oldName)) {
+                    continue;
+                }
                 boolean changed = applyCuTransform(file, src, workspace, solverParser, preserveFormatting, cu -> {
                     boolean mod = false;
                     boolean insideOwnerCu = cuDeclaresType(cu, ownerFqn);
+                    boolean importsOwner = cuImportsOrSamePackage(cu, ownerFqn);
                     boolean hasStaticImport = cu.getImports().stream().anyMatch(i -> i.isStatic()
                             && (i.getNameAsString().equals(ownerFqn + "." + oldName)
                             || i.getNameAsString().equals(ownerFqn)));
@@ -396,7 +402,9 @@ public class ProjectReferenceUpdater {
                         }
                     }
 
-                    mod |= updateMemberDocComments(cu, oldName, newName);
+                    mod |= javadocUpdater.updateMemberDocComments(
+                            cu, ownerFqn, ownerSimple, ownerParts.typeChain(),
+                            insideOwnerCu, importsOwner, oldName, newName);
                     return mod;
                 });
                 if (changed) {
@@ -432,15 +440,22 @@ public class ProjectReferenceUpdater {
         if (oldPkg == null || oldPkg.isBlank() || newPkg == null || oldPkg.equals(newPkg)) {
             return List.of();
         }
-        Set<Path> javaFiles = collectJavaFiles(projectRoot, workspace);
+        Set<Path> javaFiles = JavaSourcePathResolver.collectProjectJavaFiles(projectRoot, workspace);
         List<Path> updated = new ArrayList<>();
-        Pattern strPkgPattern = Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldPkg) + "(?=[.\\w$]|$)");
+        // Prevent matching sibling prefixes like com.acme.payment when renaming com.acme.pay,
+        // and honor recursive=false by only rewriting direct types/exact package strings.
+        Pattern strPkgPattern = recursive
+                ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldPkg) + "(?![\\w$])")
+                : Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldPkg) + "(?=(?:\\.[A-Z_$][\\w$.]*)?(?![\\w$.]))");
 
         for (Path file : javaFiles) {
             if (!workspace.exists(file)) {
                 continue;
             }
             String src = workspace.readString(file);
+            if (!src.contains(oldPkg)) {
+                continue;
+            }
             boolean changed = applyCuTransform(file, src, workspace, null, preserveFormatting, cu -> {
                 boolean mod = false;
                 for (ImportDeclaration imp : cu.getImports()) {
@@ -485,15 +500,15 @@ public class ProjectReferenceUpdater {
                     }
                 }
 
-                mod |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
+                mod |= typeRewriter.rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
                     if (orig.getScope().isPresent()) {
-                        String qName = qualifiedTypeNameWithoutArgs(orig);
+                        String qName = typeRewriter.qualifiedTypeNameWithoutArgs(orig);
                         boolean scopeAlsoMatches = orig.getScope()
                                 .map(s -> s.getScope().isPresent()
-                                        && matchesQualifiedInPackage(qualifiedTypeNameWithoutArgs(s), oldPkg, recursive))
+                                        && matchesQualifiedInPackage(typeRewriter.qualifiedTypeNameWithoutArgs(s), oldPkg, recursive))
                                 .orElse(false);
                         if (!scopeAlsoMatches && matchesQualifiedInPackage(qName, oldPkg, recursive)) {
-                            applyQualifiedTypeReplacement(target, replacePackagePrefix(qName, oldPkg, newPkg));
+                            typeRewriter.applyQualifiedTypeReplacement(target, replacePackagePrefix(qName, oldPkg, newPkg));
                             return true;
                         }
                     }
@@ -531,7 +546,8 @@ public class ProjectReferenceUpdater {
         }
 
         if (updateConfigs) {
-            updated.addAll(updateNonJavaReferences(projectRoot, workspace, oldPkg, newPkg, true));
+            updated.addAll(nonJavaUpdater.updateNonJavaReferences(
+                    projectRoot, workspace, oldPkg, newPkg, true, recursive));
         }
         return updated;
     }
@@ -539,59 +555,17 @@ public class ProjectReferenceUpdater {
     public List<Path> updateNonJavaReferences(
             Path projectRoot, ProjectWorkspace workspace, String oldRef, String newRef, boolean isPackageRename)
             throws IOException {
-        if (projectRoot == null || oldRef == null || oldRef.isBlank() || newRef == null || oldRef.equals(newRef)) {
-            return List.of();
-        }
-        Set<Path> candidates = new TreeSet<>();
-        if (Files.isDirectory(projectRoot)) {
-            try (Stream<Path> walk = Files.walk(projectRoot)) {
-                walk.filter(Files::isRegularFile)
-                        .filter(p -> !isIgnoredBuildOrVcsPath(p))
-                        .filter(this::isSupportedConfigOrSpiFile)
-                        .map(p -> p.toAbsolutePath().normalize())
-                        .forEach(candidates::add);
-            }
-        }
-        for (ProjectWorkspace.FileChange change : workspace.collectChanges()) {
-            if (change.kind() != ProjectWorkspace.ChangeKind.DELETE && isSupportedConfigOrSpiFile(change.path())) {
-                candidates.add(change.path().toAbsolutePath().normalize());
-            }
-        }
+        return nonJavaUpdater.updateNonJavaReferences(projectRoot, workspace, oldRef, newRef, isPackageRename, true);
+    }
 
-        Pattern fqnPattern = Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldRef) + "(?![\\w$])");
-        Pattern pkgConfigPattern = Pattern.compile("(?<![\\w$])" + Pattern.quote(oldRef) + "(?![\\w$])");
-        Pattern pkgDotPattern = Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldRef) + "(?=\\.[A-Za-z_$*])");
-        List<Path> updated = new ArrayList<>();
-
-        for (Path file : candidates) {
-            if (!workspace.exists(file)) {
-                continue;
-            }
-            String content = workspace.readString(file);
-            String norm = file.toString().replace('\\', '/');
-            String fileName = file.getFileName() != null ? file.getFileName().toString() : "";
-            boolean isBuildScript = fileName.equals("pom.xml")
-                    || fileName.endsWith(".gradle")
-                    || fileName.endsWith(".gradle.kts");
-            Pattern activePattern = !isPackageRename
-                    ? fqnPattern
-                    : (isBuildScript ? pkgDotPattern : pkgConfigPattern);
-            String updatedContent = activePattern.matcher(content).replaceAll(Matcher.quoteReplacement(newRef));
-
-            boolean renamedSpi = norm.contains("/META-INF/services/")
-                    && ((!isPackageRename && fileName.equals(oldRef))
-                    || (isPackageRename && (fileName.equals(oldRef) || fileName.startsWith(oldRef + "."))));
-            if (renamedSpi) {
-                String newSpiName = isPackageRename ? replacePackagePrefix(fileName, oldRef, newRef) : newRef;
-                Path newSpiPath = file.resolveSibling(newSpiName);
-                workspace.move(file, newSpiPath, updatedContent);
-                updated.add(newSpiPath);
-            } else if (!updatedContent.equals(content)) {
-                workspace.writeString(file, updatedContent);
-                updated.add(file);
-            }
+    private boolean mightReferenceType(String src, FqnParts oldParts) {
+        if (src.contains(oldParts.simpleName())) {
+            return true;
         }
-        return updated;
+        if (!oldParts.packageName().isBlank() && src.contains(oldParts.packageName())) {
+            return true;
+        }
+        return !oldParts.enclosingFqn().isBlank() && src.contains(oldParts.enclosingFqn());
     }
 
     private boolean updateCompilationUnit(
@@ -668,7 +642,7 @@ public class ProjectReferenceUpdater {
                 : (importedOldType || (implicitOldTypeScope && !declaresSameSimpleName));
 
         if (canMatchSimple && !oldSimple.equals(newSimple)) {
-            changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
+            changed |= typeRewriter.rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
                 if (orig.getScope().isEmpty()
                         && orig.getNameAsString().equals(oldSimple)
                         && !resolvesToDifferentType(orig, oldFqn)) {
@@ -695,16 +669,15 @@ public class ProjectReferenceUpdater {
             }
         }
 
-        // Ссылки вида Outer.Inner (без пакета), когда импортирован Outer или файл в том же пакете
         boolean canMatchTypeChain = isNestedTarget
                 && !oldTypeChain.equals(newTypeChain)
                 && (importedEnclosingType || sameOldPackage || wildcardImportedOldPkg || insideEnclosingCu);
         if (canMatchTypeChain) {
-            changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
+            changed |= typeRewriter.rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
                 if (orig.getScope().isPresent()
-                        && qualifiedTypeNameWithoutArgs(orig).equals(oldTypeChain)
+                        && typeRewriter.qualifiedTypeNameWithoutArgs(orig).equals(oldTypeChain)
                         && !resolvesToDifferentType(orig, oldFqn)) {
-                    applyQualifiedTypeReplacement(target, newTypeChain);
+                    typeRewriter.applyQualifiedTypeReplacement(target, newTypeChain);
                     return true;
                 }
                 return false;
@@ -731,9 +704,9 @@ public class ProjectReferenceUpdater {
         }
 
         if (!oldPkg.isBlank()) {
-            changed |= rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
-                if (orig.getScope().isPresent() && qualifiedTypeNameWithoutArgs(orig).equals(oldFqn)) {
-                    applyQualifiedTypeReplacement(target, newFqn);
+            changed |= typeRewriter.rewriteClassOrInterfaceTypes(cu, (orig, target) -> {
+                if (orig.getScope().isPresent() && typeRewriter.qualifiedTypeNameWithoutArgs(orig).equals(oldFqn)) {
+                    typeRewriter.applyQualifiedTypeReplacement(target, newFqn);
                     return true;
                 }
                 return false;
@@ -759,7 +732,7 @@ public class ProjectReferenceUpdater {
             }
         }
 
-        changed |= updateDocComments(
+        changed |= javadocUpdater.updateTypeDocComments(
                 cu, oldFqn, newFqn, oldSimple, newSimple,
                 isNestedTarget ? oldTypeChain : null,
                 isNestedTarget ? newTypeChain : null,
@@ -828,71 +801,6 @@ public class ProjectReferenceUpdater {
         return changed;
     }
 
-    private boolean updateDocComments(
-            CompilationUnit cu,
-            String oldFqn,
-            String newFqn,
-            String oldSimple,
-            String newSimple,
-            String oldTypeChain,
-            String newTypeChain,
-            boolean canMatchSimpleName,
-            boolean canMatchTypeChain) {
-        boolean changed = false;
-        Set<Comment> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        List<Comment> comments = new ArrayList<>();
-        cu.getComment().ifPresent(comments::add);
-        comments.addAll(cu.getAllContainedComments());
-
-        Pattern fqnPattern = oldFqn.contains(".")
-                ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldFqn) + "(?![\\w$])")
-                : null;
-        Pattern chainPattern = (canMatchTypeChain && oldTypeChain != null && !oldTypeChain.equals(newTypeChain))
-                ? Pattern.compile("(?<![\\w$.])" + Pattern.quote(oldTypeChain) + "(?![\\w$])")
-                : null;
-        Pattern tagSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple))
-                ? Pattern.compile("((?:@throws|@exception|@see)\\s+|\\{@(?:link|linkplain|value)\\s+#?)"
-                + Pattern.quote(oldSimple) + "(?![\\w$])")
-                : null;
-        Pattern mdSimplePattern = (canMatchSimpleName && !oldSimple.equals(newSimple))
-                ? Pattern.compile("(\\[(?:[^\\]]*\\]\\[)?\\s*)"
-                + Pattern.quote(oldSimple)
-                + "(?=(?:\\.[A-Z][\\w$]*)*(?:#[^\\]\\s]*)?\\s*])")
-                : null;
-
-        for (Comment comment : comments) {
-            if (!visited.add(comment)) {
-                continue;
-            }
-            if (!(comment instanceof JavadocComment
-                    || comment instanceof TraditionalJavadocComment
-                    || comment instanceof MarkdownComment)) {
-                continue;
-            }
-            String content = comment.getContent();
-            String updated = content;
-            if (fqnPattern != null) {
-                updated = fqnPattern.matcher(updated).replaceAll(Matcher.quoteReplacement(newFqn));
-            }
-            if (chainPattern != null) {
-                updated = chainPattern.matcher(updated).replaceAll(Matcher.quoteReplacement(newTypeChain));
-            }
-            if (tagSimplePattern != null) {
-                updated = tagSimplePattern.matcher(updated)
-                        .replaceAll("$1" + Matcher.quoteReplacement(newSimple));
-            }
-            if (comment instanceof MarkdownComment && mdSimplePattern != null) {
-                updated = mdSimplePattern.matcher(updated)
-                        .replaceAll("$1" + Matcher.quoteReplacement(newSimple));
-            }
-            if (!updated.equals(content)) {
-                replaceCommentContent(comment, updated);
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
     private FqnParts splitFqn(String fqn) {
         String[] segments = fqn.split("\\.");
         int typeStartIdx = -1;
@@ -919,14 +827,6 @@ public class ProjectReferenceUpdater {
         return idx < 0 ? fqn : fqn.substring(idx + 1);
     }
 
-    private String qualifiedTypeNameWithoutArgs(ClassOrInterfaceType t) {
-        String name = t.getNameAsString();
-        if (t.getScope().isEmpty()) {
-            return name;
-        }
-        return qualifiedTypeNameWithoutArgs(t.getScope().get()) + "." + name;
-    }
-
     private boolean resolvesToDifferentType(ClassOrInterfaceType t, String expectedFqn) {
         try {
             ResolvedType rt = t.resolve();
@@ -947,32 +847,13 @@ public class ProjectReferenceUpdater {
         }
     }
 
-    private Set<Path> collectJavaFiles(Path projectRoot, ProjectWorkspace workspace) throws IOException {
-        Set<Path> javaFiles = new TreeSet<>();
-        if (projectRoot != null && Files.isDirectory(projectRoot)) {
-            try (Stream<Path> walk = Files.walk(projectRoot)) {
-                walk.filter(Files::isRegularFile)
-                        .filter(p -> p.toString().endsWith(".java"))
-                        .filter(p -> !isIgnoredBuildOrVcsPath(p))
-                        .map(p -> p.toAbsolutePath().normalize())
-                        .forEach(javaFiles::add);
-            }
-        }
-        for (ProjectWorkspace.FileChange change : workspace.collectChanges()) {
-            if (change.kind() != ProjectWorkspace.ChangeKind.DELETE
-                    && change.path().toString().endsWith(".java")) {
-                javaFiles.add(change.path().toAbsolutePath().normalize());
-            }
-        }
-        return javaFiles;
-    }
-
     private SolverSession openSolverSessionSafe(
             Path projectRoot, ProjectWorkspace workspace, List<Path> classpathEntries) {
         try {
             return SymbolSolverSupport.createSolverSession(
                     projectRoot, ast.getLanguageLevel(), workspace, classpathEntries);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            lastWarnings.add("warning: SymbolSolver unavailable (" + e.getMessage() + "), using AST fallback");
             return null;
         }
     }
@@ -1004,36 +885,10 @@ public class ProjectReferenceUpdater {
             }
             workspace.writeString(file, res.rendered());
             return true;
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
+            lastWarnings.add("warning: skipped reference update in " + file.getFileName() + ": " + ex.getMessage());
             return false;
         }
-    }
-
-    private boolean isSupportedConfigOrSpiFile(Path path) {
-        String norm = path.toString().replace('\\', '/');
-        if (norm.contains("/META-INF/services/")) {
-            return true;
-        }
-        String lower = norm.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".yaml")
-                || lower.endsWith(".yml")
-                || lower.endsWith(".properties")
-                || lower.endsWith(".xml")
-                || lower.endsWith(".toml")
-                || lower.endsWith(".gradle")
-                || lower.endsWith(".gradle.kts");
-    }
-
-    private boolean isIgnoredBuildOrVcsPath(Path path) {
-        String norm = path.toString().replace('\\', '/');
-        return norm.contains("/.git/")
-                || norm.contains("/target/")
-                || norm.contains("/build/")
-                || norm.contains("/.idea/")
-                || norm.contains("/node_modules/")
-                || norm.endsWith(".bak")
-                || norm.endsWith(".class")
-                || norm.endsWith(".jar");
     }
 
     private List<String> parseSignatureParamTypes(String signature) {
@@ -1222,28 +1077,6 @@ public class ProjectReferenceUpdater {
         }
     }
 
-    private boolean updateMemberDocComments(CompilationUnit cu, String oldName, String newName) {
-        boolean changed = false;
-        Pattern refPat = Pattern.compile("(#)" + Pattern.quote(oldName) + "(?![\\w$])");
-        List<Comment> comments = new ArrayList<>();
-        cu.getComment().ifPresent(comments::add);
-        comments.addAll(cu.getAllContainedComments());
-        for (Comment c : comments) {
-            if (!(c instanceof JavadocComment
-                    || c instanceof TraditionalJavadocComment
-                    || c instanceof MarkdownComment)) {
-                continue;
-            }
-            String orig = c.getContent();
-            String upd = refPat.matcher(orig).replaceAll("$1" + Matcher.quoteReplacement(newName));
-            if (!upd.equals(orig)) {
-                replaceCommentContent(c, upd);
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
     private boolean matchesPackage(String candidate, String oldPkg, boolean recursive) {
         return candidate.equals(oldPkg) || (recursive && candidate.startsWith(oldPkg + "."));
     }
@@ -1267,299 +1100,6 @@ public class ProjectReferenceUpdater {
             return newPkg + value.substring(oldPkg.length());
         }
         return value;
-    }
-
-    private void replaceCommentContent(Comment comment, String updatedContent) {
-        Optional<Node> owner = comment.getCommentedNode();
-        if (owner.isPresent()) {
-            Comment updated = comment.clone();
-            updated.setContent(updatedContent);
-            owner.get().setComment(updated);
-        } else {
-            comment.setContent(updatedContent);
-        }
-    }
-
-    private void applyQualifiedTypeReplacement(ClassOrInterfaceType target, String replaceFqn) {
-        ClassOrInterfaceType replacement = ast.parseClassOrInterfaceType(replaceFqn);
-        target.setName(replacement.getName().clone());
-        target.setScope(replacement.getScope().map(ClassOrInterfaceType::clone).orElse(null));
-    }
-
-    private boolean rewriteSubtreeTypes(
-            Node origRoot, Node clonedRoot, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator) {
-        List<ClassOrInterfaceType> origCits = origRoot.findAll(ClassOrInterfaceType.class);
-        List<ClassOrInterfaceType> clonedCits = clonedRoot.findAll(ClassOrInterfaceType.class);
-        if (origCits.isEmpty() || clonedCits.isEmpty()) {
-            return false;
-        }
-        boolean changed = false;
-        if (origCits.size() == clonedCits.size()) {
-            for (int i = 0; i < origCits.size(); i++) {
-                if (mutator.test(origCits.get(i), clonedCits.get(i))) {
-                    changed = true;
-                }
-            }
-            return changed;
-        }
-        for (int i = 0; i < clonedCits.size(); i++) {
-            ClassOrInterfaceType target = clonedCits.get(i);
-            String targetQName = qualifiedTypeNameWithoutArgs(target);
-            ClassOrInterfaceType origMatch = origCits.stream()
-                    .filter(o -> qualifiedTypeNameWithoutArgs(o).equals(targetQName))
-                    .findFirst()
-                    .orElse(origCits.get(Math.min(i, origCits.size() - 1)));
-            if (mutator.test(origMatch, target)) {
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    private boolean rewriteClassTypeList(
-            NodeList<ClassOrInterfaceType> list,
-            BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator,
-            Set<Node> updatedSubtrees) {
-        boolean changed = false;
-        for (int i = 0; i < list.size(); i++) {
-            ClassOrInterfaceType orig = list.get(i);
-            ClassOrInterfaceType clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                ClassOrInterfaceType parsed = ast.parseClassOrInterfaceType(clone.toString());
-                list.set(i, parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    private boolean rewriteReferenceTypeList(
-            NodeList<ReferenceType> list,
-            BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator,
-            Set<Node> updatedSubtrees) {
-        boolean changed = false;
-        for (int i = 0; i < list.size(); i++) {
-            ReferenceType orig = list.get(i);
-            ReferenceType clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                ReferenceType parsed = (ReferenceType) ast.parseType(clone.toString());
-                list.set(i, parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    private Optional<NodeList<com.github.javaparser.ast.type.Type>> rewriteTypeArgumentList(
-            NodeList<com.github.javaparser.ast.type.Type> origArgs,
-            BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator,
-            Set<Node> updatedSubtrees) {
-        NodeList<com.github.javaparser.ast.type.Type> newArgs = new NodeList<>();
-        boolean argsChanged = false;
-        for (com.github.javaparser.ast.type.Type origArg : origArgs) {
-            com.github.javaparser.ast.type.Type clone = origArg.clone();
-            if (rewriteSubtreeTypes(origArg, clone, mutator)) {
-                com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());
-                newArgs.add(parsed);
-                updatedSubtrees.add(parsed);
-                argsChanged = true;
-            } else {
-                newArgs.add(ast.parseType(origArg.toString()));
-            }
-        }
-        return argsChanged ? Optional.of(newArgs) : Optional.empty();
-    }
-
-    private boolean isInsideAnySubtree(Node node, Set<Node> roots) {
-        Node cur = node;
-        while (cur != null) {
-            if (roots.contains(cur)) {
-                return true;
-            }
-            cur = cur.getParentNode().orElse(null);
-        }
-        return false;
-    }
-
-    private boolean rewriteClassOrInterfaceTypes(
-            CompilationUnit cu, BiPredicate<ClassOrInterfaceType, ClassOrInterfaceType> mutator) {
-        boolean changed = false;
-        Set<Node> updatedSubtrees = Collections.newSetFromMap(new IdentityHashMap<>());
-
-        for (VariableDeclarator vd : cu.findAll(VariableDeclarator.class)) {
-            com.github.javaparser.ast.type.Type orig = vd.getType();
-            com.github.javaparser.ast.type.Type clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());
-                vd.setType(parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-        }
-
-        for (Parameter p : cu.findAll(Parameter.class)) {
-            if (p.getParentNode().orElse(null) instanceof CatchClause) {
-                continue;
-            }
-            com.github.javaparser.ast.type.Type orig = p.getType();
-            com.github.javaparser.ast.type.Type clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());
-                p.setType(parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-        }
-
-        for (CatchClause cc : cu.findAll(CatchClause.class)) {
-            Parameter p = cc.getParameter();
-            com.github.javaparser.ast.type.Type orig = p.getType();
-            com.github.javaparser.ast.type.Type clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                Statement parsedTry = ast.parseStatement("try {} catch (" + clone + " __e) {}");
-                if (parsedTry instanceof TryStmt ts && !ts.getCatchClauses().isEmpty()) {
-                    com.github.javaparser.ast.type.Type parsedType =
-                            ts.getCatchClauses().get(0).getParameter().getType().clone();
-                    p.setType(parsedType);
-                    updatedSubtrees.add(parsedType);
-                    changed = true;
-                }
-            }
-        }
-
-        for (MethodDeclaration md : cu.findAll(MethodDeclaration.class)) {
-            com.github.javaparser.ast.type.Type orig = md.getType();
-            com.github.javaparser.ast.type.Type clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());
-                md.setType(parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-            changed |= rewriteReferenceTypeList(md.getThrownExceptions(), mutator, updatedSubtrees);
-        }
-
-        for (ConstructorDeclaration cd : cu.findAll(ConstructorDeclaration.class)) {
-            changed |= rewriteReferenceTypeList(cd.getThrownExceptions(), mutator, updatedSubtrees);
-        }
-
-        for (AnnotationMemberDeclaration amd : cu.findAll(AnnotationMemberDeclaration.class)) {
-            com.github.javaparser.ast.type.Type orig = amd.getType();
-            com.github.javaparser.ast.type.Type clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());
-                amd.setType(parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-        }
-
-        for (ClassOrInterfaceDeclaration cid : cu.findAll(ClassOrInterfaceDeclaration.class)) {
-            changed |= rewriteClassTypeList(cid.getExtendedTypes(), mutator, updatedSubtrees);
-            changed |= rewriteClassTypeList(cid.getImplementedTypes(), mutator, updatedSubtrees);
-            changed |= rewriteClassTypeList(cid.getPermittedTypes(), mutator, updatedSubtrees);
-        }
-
-        for (RecordDeclaration rd : cu.findAll(RecordDeclaration.class)) {
-            changed |= rewriteClassTypeList(rd.getImplementedTypes(), mutator, updatedSubtrees);
-        }
-
-        for (EnumDeclaration ed : cu.findAll(EnumDeclaration.class)) {
-            changed |= rewriteClassTypeList(ed.getImplementedTypes(), mutator, updatedSubtrees);
-        }
-
-        for (TypeParameter tp : cu.findAll(TypeParameter.class)) {
-            changed |= rewriteClassTypeList(tp.getTypeBound(), mutator, updatedSubtrees);
-        }
-
-        for (CastExpr cast : cu.findAll(CastExpr.class)) {
-            com.github.javaparser.ast.type.Type orig = cast.getType();
-            com.github.javaparser.ast.type.Type clone = orig.clone();
-            if (rewriteSubtreeTypes(orig, clone, mutator)) {
-                com.github.javaparser.ast.type.Type parsed = ast.parseType(clone.toString());
-                cast.setType(parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-        }
-
-        for (MethodCallExpr mce : cu.findAll(MethodCallExpr.class)) {
-            if (mce.getTypeArguments().isPresent()) {
-                Optional<NodeList<com.github.javaparser.ast.type.Type>> updated =
-                        rewriteTypeArgumentList(mce.getTypeArguments().get(), mutator, updatedSubtrees);
-                if (updated.isPresent()) {
-                    mce.setTypeArguments(updated.get());
-                    changed = true;
-                }
-            }
-        }
-
-        for (ExplicitConstructorInvocationStmt ecis : cu.findAll(ExplicitConstructorInvocationStmt.class)) {
-            if (ecis.getTypeArguments().isPresent()) {
-                Optional<NodeList<com.github.javaparser.ast.type.Type>> updated =
-                        rewriteTypeArgumentList(ecis.getTypeArguments().get(), mutator, updatedSubtrees);
-                if (updated.isPresent()) {
-                    ecis.setTypeArguments(updated.get());
-                    changed = true;
-                }
-            }
-        }
-
-        for (Expression expr : new ArrayList<>(cu.findAll(Expression.class))) {
-            if (!(expr instanceof ObjectCreationExpr
-                    || expr instanceof ArrayCreationExpr
-                    || expr instanceof ClassExpr
-                    || expr instanceof MethodReferenceExpr)) {
-                continue;
-            }
-            if (expr.findAncestor(CompilationUnit.class).isEmpty() || isInsideAnySubtree(expr, updatedSubtrees)) {
-                continue;
-            }
-            Expression clone = expr.clone();
-            if (rewriteSubtreeTypes(expr, clone, mutator)) {
-                Expression parsed = ast.parseExpression(clone.toString());
-                expr.replace(parsed);
-                updatedSubtrees.add(parsed);
-                changed = true;
-            }
-        }
-
-        for (SwitchEntry entry : cu.findAll(SwitchEntry.class)) {
-            NodeList<Expression> labels = entry.getLabels();
-            for (int i = 0; i < labels.size(); i++) {
-                Expression origLabel = labels.get(i);
-                if (!(origLabel instanceof PatternExpr)) {
-                    continue;
-                }
-                Expression cloneLabel = origLabel.clone();
-                if (rewriteSubtreeTypes(origLabel, cloneLabel, mutator)) {
-                    String guardClause = entry.getGuard().map(g -> " when " + g).orElse("");
-                    Statement parsedSwitch = ast.parseStatement(
-                            "switch (__x) { case " + cloneLabel + guardClause + " -> {} }");
-                    if (parsedSwitch instanceof SwitchStmt ss
-                            && !ss.getEntries().isEmpty()
-                            && !ss.getEntry(0).getLabels().isEmpty()) {
-                        Expression parsedLabel = ss.getEntry(0).getLabels().get(0).clone();
-                        labels.set(i, parsedLabel);
-                        updatedSubtrees.add(parsedLabel);
-                        changed = true;
-                    }
-                }
-            }
-        }
-
-        for (ClassOrInterfaceType t : new ArrayList<>(cu.findAll(ClassOrInterfaceType.class))) {
-            if (t.findAncestor(CompilationUnit.class).isEmpty() || isInsideAnySubtree(t, updatedSubtrees)) {
-                continue;
-            }
-            if (mutator.test(t, t)) {
-                changed = true;
-            }
-        }
-
-        return changed;
     }
 
     private boolean isResolvedTypeOrSubtype(ResolvedType rt, String ownerFqn) {

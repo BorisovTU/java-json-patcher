@@ -31,6 +31,12 @@ public class JavaModuleProcessor {
     public String apply(
             Path targetFile, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
             throws IOException {
+        return applyResult(targetFile, op, workspace, defaultPreserveFormatting).toLegacyString();
+    }
+
+    public OperationResult applyResult(
+            Path targetFile, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
+            throws IOException {
         Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
         boolean markdownJavadoc = Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc")));
 
@@ -46,7 +52,7 @@ public class JavaModuleProcessor {
                 }
                 CompilationUnit cu = new CompilationUnit();
                 for (ImportSpec imp : ast.parseImportSpecs(payload.get("imports"))) {
-                    addImportIfAbsent(cu, imp);
+                    ast.addImportIfAbsent(cu, imp);
                 }
                 ModuleDeclaration md = cu.setModule(name);
                 md.setOpen(Boolean.TRUE.equals(ast.asBoolean(payload.get("open"))));
@@ -65,7 +71,7 @@ public class JavaModuleProcessor {
                 }
 
                 workspace.writeString(targetFile, formattingSupport.print(cu));
-                yield "CREATED Java module " + name + ": " + op.filePath;
+                yield OperationResult.of("CREATED Java module " + name + ": " + op.filePath);
             }
             case MODIFY -> {
                 if (!workspace.exists(targetFile)) {
@@ -85,14 +91,17 @@ public class JavaModuleProcessor {
 
                 workspace.writeString(targetFile, result.rendered());
                 String msg = "MODIFIED Java module " + result.result() + ": " + op.filePath;
-                yield result.fallbackWarning() == null ? msg : msg + result.fallbackWarning();
+                yield OperationResult.ofWarning(msg, result.fallbackWarning());
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield OperationResult.of("SKIPPED missing Java module file: " + op.filePath);
+                    }
                     throw new IllegalStateException("Module file not found for deletion: " + targetFile);
                 }
                 workspace.delete(targetFile);
-                yield "DELETED Java module file: " + op.filePath;
+                yield OperationResult.of("DELETED Java module file: " + op.filePath);
             }
         };
     }
@@ -117,7 +126,7 @@ public class JavaModuleProcessor {
         }
 
         for (ImportSpec imp : ast.parseImportSpecs(payload.get("addImports"))) {
-            addImportIfAbsent(cu, imp);
+            ast.addImportIfAbsent(cu, imp);
         }
         List<ImportSpec> rmImports = ast.parseImportSpecs(payload.get("removeImports"));
         if (!rmImports.isEmpty()) {
@@ -150,17 +159,6 @@ public class JavaModuleProcessor {
             addDirectiveIfAbsent(md, parseDirective(rawDir));
         }
         return md.getNameAsString();
-    }
-
-    private void addImportIfAbsent(CompilationUnit cu, ImportSpec imp) {
-        boolean exists = cu.getImports().stream().anyMatch(i ->
-                i.getNameAsString().equals(imp.name)
-                        && i.isStatic() == imp.isStatic
-                        && i.isAsterisk() == imp.wildcard
-                        && i.isModule() == imp.isModule);
-        if (!exists) {
-            cu.addImport(imp.name, imp.isStatic, imp.wildcard, imp.isModule);
-        }
     }
 
     private void addRequires(ModuleDeclaration md, Object raw) {

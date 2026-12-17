@@ -59,6 +59,9 @@ public class SqlFileProcessor {
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
+                    if (Boolean.TRUE.equals(astHelper.asBoolean(payload.get("ifExists")))) {
+                        yield "SKIPPED missing SQL file: " + op.filePath;
+                    }
                     throw new IllegalStateException("SQL file not found for deletion: " + targetFile);
                 }
                 workspace.delete(targetFile);

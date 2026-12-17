@@ -7,18 +7,11 @@ import ru.borisov.console.model.PatchModels.ChangeOperation;
 import ru.borisov.console.model.PatchModels.TargetSpec;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
-import java.util.stream.Stream;
 
 public class JavaPackageProcessor {
-
-    private static final List<String> SOURCE_ROOT_MARKERS = List.of(
-            "src/main/java", "src/test/java", "src/main/kotlin", "src/test/kotlin", "src", "java");
 
     private record PackageMoveInfo(boolean matched, String oldPkg, String targetPkg) {
     }
@@ -64,7 +57,7 @@ public class JavaPackageProcessor {
             Path targetPath, ChangeOperation op, Map<String, Object> payload, ProjectWorkspace workspace) {
         String pkg = ast.asString(payload.get("packageName"));
         if (pkg == null || pkg.isBlank()) {
-            pkg = inferPackageFromDir(targetPath);
+            pkg = JavaSourcePathResolver.inferPackageFromDir(targetPath);
         }
         if (pkg == null || pkg.isBlank()) {
             throw new IllegalArgumentException("JAVA_PACKAGE CREATE requires payload.packageName");
@@ -102,7 +95,7 @@ public class JavaPackageProcessor {
             oldPkg = target.name;
         }
         if (oldPkg == null || oldPkg.isBlank()) {
-            oldPkg = inferPackageFromDir(targetPath);
+            oldPkg = JavaSourcePathResolver.inferPackageFromDir(targetPath);
         }
         String newPkg = ast.asString(payload.get("newPackage"));
         if (newPkg == null || newPkg.isBlank()) {
@@ -129,7 +122,7 @@ public class JavaPackageProcessor {
         String effectiveNewPkg = newPkg;
         int movedCount = 0;
 
-        for (Path javaFile : collectProjectJavaFiles(projectRoot, workspace)) {
+        for (Path javaFile : JavaSourcePathResolver.collectProjectJavaFiles(projectRoot, workspace)) {
             if (!workspace.exists(javaFile)) {
                 continue;
             }
@@ -166,7 +159,8 @@ public class JavaPackageProcessor {
             if (!res.applied()) {
                 continue;
             }
-            Path newFile = resolveMovedPackagePath(javaFile, res.result().oldPkg(), res.result().targetPkg());
+            Path newFile = JavaSourcePathResolver.resolveMovedPackagePath(
+                    javaFile, res.result().oldPkg(), res.result().targetPkg());
             workspace.move(javaFile, newFile, res.rendered());
             movedCount++;
         }
@@ -198,7 +192,7 @@ public class JavaPackageProcessor {
             pkgToDelete = target.name;
         }
         if (pkgToDelete == null || pkgToDelete.isBlank()) {
-            pkgToDelete = inferPackageFromDir(targetPath);
+            pkgToDelete = JavaSourcePathResolver.inferPackageFromDir(targetPath);
         }
         if (pkgToDelete == null || pkgToDelete.isBlank()) {
             throw new IllegalArgumentException("JAVA_PACKAGE DELETE requires packageName");
@@ -206,7 +200,7 @@ public class JavaPackageProcessor {
         boolean recursive = Boolean.TRUE.equals(ast.asBoolean(payload.get("recursive")));
         boolean includeTests = !Boolean.FALSE.equals(ast.asBoolean(payload.get("includeTests")));
         int deletedCount = 0;
-        for (Path javaFile : collectProjectJavaFiles(projectRoot, workspace)) {
+        for (Path javaFile : JavaSourcePathResolver.collectProjectJavaFiles(projectRoot, workspace)) {
             if (!workspace.exists(javaFile)) {
                 continue;
             }
@@ -225,97 +219,5 @@ public class JavaPackageProcessor {
             }
         }
         return "DELETED Java package " + pkgToDelete + " (" + deletedCount + " file(s))";
-    }
-
-    private Set<Path> collectProjectJavaFiles(Path projectRoot, ProjectWorkspace workspace) throws IOException {
-        Set<Path> javaFiles = new TreeSet<>();
-        if (projectRoot != null && Files.isDirectory(projectRoot)) {
-            try (Stream<Path> walk = Files.walk(projectRoot)) {
-                walk.filter(Files::isRegularFile)
-                        .filter(p -> p.toString().endsWith(".java"))
-                        .filter(p -> !isIgnoredPath(p))
-                        .map(p -> p.toAbsolutePath().normalize())
-                        .forEach(javaFiles::add);
-            }
-        }
-        for (ProjectWorkspace.FileChange change : workspace.collectChanges()) {
-            if (change.kind() != ProjectWorkspace.ChangeKind.DELETE
-                    && change.path().toString().endsWith(".java")) {
-                javaFiles.add(change.path().toAbsolutePath().normalize());
-            }
-        }
-        return javaFiles;
-    }
-
-    private Path resolveMovedPackagePath(Path file, String oldPkg, String newPkg) {
-        Path dir = file.getParent();
-        if (dir == null) {
-            return file;
-        }
-        Path sourceRoot = null;
-        if (oldPkg != null && !oldPkg.isBlank()) {
-            String[] segments = oldPkg.split("\\.");
-            Path candidate = dir;
-            boolean matchedAll = true;
-            for (int i = segments.length - 1; i >= 0; i--) {
-                if (candidate == null
-                        || candidate.getFileName() == null
-                        || !candidate.getFileName().toString().equals(segments[i])) {
-                    matchedAll = false;
-                    break;
-                }
-                candidate = candidate.getParent();
-            }
-            if (matchedAll && candidate != null) {
-                sourceRoot = candidate;
-            }
-        }
-        if (sourceRoot == null) {
-            String norm = dir.toString().replace('\\', '/');
-            for (String marker : SOURCE_ROOT_MARKERS) {
-                String token = "/" + marker;
-                int idx = norm.lastIndexOf(token);
-                if (idx >= 0) {
-                    int end = idx + token.length();
-                    if (end == norm.length() || norm.charAt(end) == '/') {
-                        sourceRoot = Path.of(norm.substring(0, end));
-                        break;
-                    }
-                }
-            }
-        }
-        if (sourceRoot == null) {
-            sourceRoot = dir;
-        }
-        Path newDir = (newPkg == null || newPkg.isBlank())
-                ? sourceRoot
-                : sourceRoot.resolve(newPkg.replace('.', '/'));
-        return newDir.resolve(file.getFileName());
-    }
-
-    private String inferPackageFromDir(Path dir) {
-        if (dir == null) {
-            return null;
-        }
-        String norm = dir.toString().replace('\\', '/');
-        for (String marker : SOURCE_ROOT_MARKERS) {
-            String token = "/" + marker;
-            int idx = norm.lastIndexOf(token);
-            if (idx >= 0) {
-                int after = idx + token.length();
-                if (after == norm.length()) {
-                    return "";
-                }
-                if (norm.charAt(after) == '/') {
-                    return norm.substring(after + 1).replace('/', '.');
-                }
-            }
-        }
-        return null;
-    }
-
-    private boolean isIgnoredPath(Path p) {
-        String norm = p.toString().replace('\\', '/');
-        return norm.contains("/.git/") || norm.contains("/target/") || norm.contains("/build/");
     }
 }

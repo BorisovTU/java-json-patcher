@@ -18,6 +18,7 @@ public final class PatchModels {
     public enum TargetType {
         SQL_FILE,
         YAML_FILE,
+        JSON_FILE,
         PROPERTIES_FILE,
         CSV_FILE,
         TOML_FILE,

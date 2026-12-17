@@ -25,7 +25,7 @@ public class DiffFormatter {
             switch (change.kind()) {
                 case CREATE -> formatCreate(out, relPath, splitLines(change.after()));
                 case DELETE -> formatDelete(out, relPath, splitLines(change.before()));
-                case MODIFY -> formatModify(out, relPath, splitLines(change.before()), splitLines(change.after()));
+                case MODIFY -> formatModify(out, relPath, change.before(), change.after());
             }
         }
         return out;
@@ -34,7 +34,8 @@ public class DiffFormatter {
     private void formatCreate(List<String> out, String relPath, List<String> afterLines) {
         out.add("--- /dev/null");
         out.add("+++ b/" + relPath);
-        out.add("@@ -0,0 +1," + afterLines.size() + " @@");
+        int newStart = afterLines.isEmpty() ? 0 : 1;
+        out.add("@@ -0,0 +" + newStart + "," + afterLines.size() + " @@");
         for (String line : afterLines) {
             out.add("+" + line);
         }
@@ -43,20 +44,42 @@ public class DiffFormatter {
     private void formatDelete(List<String> out, String relPath, List<String> beforeLines) {
         out.add("--- a/" + relPath);
         out.add("+++ /dev/null");
-        out.add("@@ -1," + beforeLines.size() + " +0,0 @@");
+        int oldStart = beforeLines.isEmpty() ? 0 : 1;
+        out.add("@@ -" + oldStart + "," + beforeLines.size() + " +0,0 @@");
         for (String line : beforeLines) {
             out.add("-" + line);
         }
     }
 
-    private void formatModify(List<String> out, String relPath, List<String> oldLines, List<String> newLines) {
-        out.add("--- a/" + relPath);
-        out.add("+++ b/" + relPath);
-
+    private void formatModify(List<String> out, String relPath, String beforeText, String afterText) {
+        List<String> oldLines = splitLines(beforeText);
+        List<String> newLines = splitLines(afterText);
         List<Edit> edits = computeEdits(oldLines, newLines);
-        if (edits.stream().noneMatch(e -> e.type != EditType.KEEP)) {
+        boolean hasLineDiff = edits.stream().anyMatch(e -> e.type != EditType.KEEP);
+        boolean oldEndsWithNl = beforeText != null && beforeText.endsWith("\n");
+        boolean newEndsWithNl = afterText != null && afterText.endsWith("\n");
+        if (!hasLineDiff) {
+            if (oldEndsWithNl == newEndsWithNl || oldLines.isEmpty()) {
+                return;
+            }
+            out.add("--- a/" + relPath);
+            out.add("+++ b/" + relPath);
+            int lastLineNum = oldLines.size();
+            String lastLine = oldLines.get(lastLineNum - 1);
+            out.add(String.format("@@ -%d,1 +%d,1 @@", lastLineNum, lastLineNum));
+            out.add("-" + lastLine);
+            if (!oldEndsWithNl) {
+                out.add("\\ No newline at end of file");
+            }
+            out.add("+" + lastLine);
+            if (!newEndsWithNl) {
+                out.add("\\ No newline at end of file");
+            }
             return;
         }
+
+        out.add("--- a/" + relPath);
+        out.add("+++ b/" + relPath);
 
         List<Hunk> hunks = groupIntoHunks(edits);
         for (Hunk hunk : hunks) {

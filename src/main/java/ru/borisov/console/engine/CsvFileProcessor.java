@@ -128,6 +128,9 @@ public class CsvFileProcessor {
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield "SKIPPED missing CSV file: " + op.filePath;
+                    }
                     throw new IllegalStateException("CSV file not found for deletion: " + targetFile);
                 }
                 workspace.delete(targetFile);

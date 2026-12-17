@@ -1,0 +1,294 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Create full Java Project Setup (card-model library + card-service multi-module Spring Boot app, tasks 0-13)",
+  "preserveFormatting": true,
+  "changes": [
+    {
+      "id": "create-card-model-pom",
+      "action": "CREATE",
+      "targetType": "XML_FILE",
+      "filePath": "card-model/pom.xml",
+      "payload": {
+        "overwrite": true,
+        "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\"\n         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n\n  <groupId>com.example</groupId>\n  <artifactId>card-model</artifactId>\n  <version>1.1.0</version>\n  <packaging>jar</packaging>\n\n  <name>card-model</name>\n  <description>Domain model and validation library for payment cards</description>\n\n  <properties>\n    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>\n    <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>\n    <maven.compiler.release>21</maven.compiler.release>\n  </properties>\n\n  <dependencyManagement>\n    <dependencies>\n      <dependency>\n        <groupId>org.junit</groupId>\n        <artifactId>junit-bom</artifactId>\n        <version>5.12.2</version>\n        <type>pom</type>\n        <scope>import</scope>\n      </dependency>\n      <dependency>\n        <groupId>org.instancio</groupId>\n        <artifactId>instancio-bom</artifactId>\n        <version>5.5.1</version>\n        <type>pom</type>\n        <scope>import</scope>\n      </dependency>\n    </dependencies>\n  </dependencyManagement>\n\n  <dependencies>\n    <dependency>\n      <groupId>org.junit.jupiter</groupId>\n      <artifactId>junit-jupiter</artifactId>\n      <scope>test</scope>\n    </dependency>\n    <dependency>\n      <groupId>org.instancio</groupId>\n      <artifactId>instancio-junit</artifactId>\n      <scope>test</scope>\n    </dependency>\n  </dependencies>\n\n  <build>\n    <pluginManagement>\n      <plugins>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-clean-plugin</artifactId>\n          <version>3.4.1</version>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-resources-plugin</artifactId>\n          <version>3.3.1</version>\n          <configuration>\n            <encoding>UTF-8</encoding>\n          </configuration>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-compiler-plugin</artifactId>\n          <version>3.14.0</version>\n          <configuration>\n            <release>21</release>\n            <encoding>UTF-8</encoding>\n          </configuration>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-surefire-plugin</artifactId>\n          <version>3.5.3</version>\n          <configuration>\n            <argLine>-Dfile.encoding=UTF-8</argLine>\n          </configuration>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-jar-plugin</artifactId>\n          <version>3.4.2</version>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-install-plugin</artifactId>\n          <version>3.1.4</version>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-deploy-plugin</artifactId>\n          <version>3.1.4</version>\n        </plugin>\n      </plugins>\n    </pluginManagement>\n  </build>\n</project>\n"
+      }
+    },
+    {
+      "id": "create-card-model-wrapper-props",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "card-model/.mvn/wrapper/maven-wrapper.properties",
+      "payload": {
+        "overwrite": true,
+        "content": "wrapperVersion=3.3.4\ndistributionType=only-script\ndistributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.zip\n"
+      }
+    },
+    {
+      "id": "create-payment-system-enum",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "card-model/src/main/java/com/example/cardmodel/PaymentSystem.java",
+      "payload": {
+        "name": "PaymentSystem",
+        "overwrite": true,
+        "packageName": "com.example.cardmodel",
+        "rawCode": "public enum PaymentSystem {\n    VISA,\n    MASTERCARD,\n    MIR,\n    UNION_PAY,\n    UNKNOWN\n}"
+      }
+    },
+    {
+      "id": "create-card-model-class",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "card-model/src/main/java/com/example/cardmodel/Card.java",
+      "payload": {
+        "name": "Card",
+        "overwrite": true,
+        "packageName": "com.example.cardmodel",
+        "imports": [
+          "java.time.YearMonth",
+          "java.time.format.DateTimeFormatter",
+          "java.time.format.DateTimeParseException",
+          "java.util.regex.Pattern"
+        ],
+        "rawCode": "public class Card {\n\n    private static final Pattern VISA_PATTERN = Pattern.compile(\"^4\\\\d{12}(\\\\d{3})?(\\\\d{3})?$\");\n    private static final Pattern MASTERCARD_PATTERN = Pattern.compile(\n            \"^(5[1-5]\\\\d{14}|2(22[1-9]|2[3-9]\\\\d|[3-6]\\\\d{2}|7[01]\\\\d|720)\\\\d{12})$\"\n    );\n    private static final Pattern MIR_PATTERN = Pattern.compile(\"^220[0-4]\\\\d{12,15}$\");\n    private static final Pattern UNION_PAY_PATTERN = Pattern.compile(\"^62\\\\d{14,17}$\");\n    private static final DateTimeFormatter EXPIRY_FORMATTER = DateTimeFormatter.ofPattern(\"MM/yy\");\n\n    private String number;\n    private String expiryDate;\n\n    public Card() {\n    }\n\n    public Card(String number, String expiryDate) {\n        this.number = number;\n        this.expiryDate = expiryDate;\n    }\n\n    public ValidationResult validate() {\n        if (number == null || number.isBlank()) {\n            return new ValidationResult(false, PaymentSystem.UNKNOWN, \"Card number is empty\");\n        }\n        String normalized = number.replaceAll(\"[\\\\s-]+\", \"\");\n        PaymentSystem system = detectPaymentSystem(normalized);\n        if (system == PaymentSystem.UNKNOWN) {\n            return new ValidationResult(false, PaymentSystem.UNKNOWN, \"Unsupported or invalid card number\");\n        }\n        if (!isExpiryValid(expiryDate)) {\n            return new ValidationResult(false, system, \"Card is expired or expiryDate format is invalid (expected MM/yy)\");\n        }\n        return new ValidationResult(true, system, \"Card is valid\");\n    }\n\n    private PaymentSystem detectPaymentSystem(String digits) {\n        if (VISA_PATTERN.matcher(digits).matches()) {\n            return PaymentSystem.VISA;\n        }\n        if (MASTERCARD_PATTERN.matcher(digits).matches()) {\n            return PaymentSystem.MASTERCARD;\n        }\n        if (MIR_PATTERN.matcher(digits).matches()) {\n            return PaymentSystem.MIR;\n        }\n        if (UNION_PAY_PATTERN.matcher(digits).matches()) {\n            return PaymentSystem.UNION_PAY;\n        }\n        return PaymentSystem.UNKNOWN;\n    }\n\n    private boolean isExpiryValid(String expiry) {\n        if (expiry == null || expiry.isBlank()) {\n            return false;\n        }\n        try {\n            YearMonth ym = YearMonth.parse(expiry.trim(), EXPIRY_FORMATTER);\n            return !ym.isBefore(YearMonth.now());\n        } catch (DateTimeParseException e) {\n            return false;\n        }\n    }\n\n    public String getNumber() {\n        return number;\n    }\n\n    public void setNumber(String number) {\n        this.number = number;\n    }\n\n    public String getExpiryDate() {\n        return expiryDate;\n    }\n\n    public void setExpiryDate(String expiryDate) {\n        this.expiryDate = expiryDate;\n    }\n\n    public record ValidationResult(boolean valid, PaymentSystem paymentSystem, String message) {\n    }\n}"
+      }
+    },
+    {
+      "id": "create-card-model-test",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "card-model/src/test/java/com/example/cardmodel/CardTest.java",
+      "payload": {
+        "name": "CardTest",
+        "overwrite": true,
+        "packageName": "com.example.cardmodel",
+        "imports": [
+          "org.instancio.Instancio",
+          "org.instancio.junit.InstancioExtension",
+          "org.junit.jupiter.api.Test",
+          "org.junit.jupiter.api.extension.ExtendWith",
+          {
+            "name": "org.instancio.Select.field",
+            "isStatic": true,
+            "wildcard": false
+          },
+          {
+            "name": "org.junit.jupiter.api.Assertions",
+            "isStatic": true,
+            "wildcard": true
+          }
+        ],
+        "rawCode": "@ExtendWith(InstancioExtension.class)\nclass CardTest {\n\n    @Test\n    void shouldValidateVisaCard() {\n        Card card = Instancio.of(Card.class)\n                .generate(field(Card::getNumber), gen -> gen.finance().creditCard().visa())\n                .set(field(Card::getExpiryDate), \"12/29\")\n                .create();\n\n        Card.ValidationResult result = card.validate();\n\n        assertTrue(result.valid());\n        assertEquals(PaymentSystem.VISA, result.paymentSystem());\n    }\n\n    @Test\n    void shouldValidateMasterCard() {\n        Card card = Instancio.of(Card.class)\n                .generate(field(Card::getNumber), gen -> gen.finance().creditCard().masterCard())\n                .set(field(Card::getExpiryDate), \"12/29\")\n                .create();\n\n        Card.ValidationResult result = card.validate();\n\n        assertTrue(result.valid());\n        assertEquals(PaymentSystem.MASTERCARD, result.paymentSystem());\n    }\n\n    @Test\n    void shouldValidateMirCard() {\n        Card card = Instancio.of(Card.class)\n                .generate(field(Card::getNumber), gen -> gen.text().pattern(\"2200#d#d#d#d#d#d#d#d#d#d#d#d\"))\n                .set(field(Card::getExpiryDate), \"12/29\")\n                .create();\n\n        Card.ValidationResult result = card.validate();\n\n        assertTrue(result.valid());\n        assertEquals(PaymentSystem.MIR, result.paymentSystem());\n    }\n\n    @Test\n    void shouldValidateUnionPayCard() {\n        Card card = Instancio.of(Card.class)\n                .generate(field(Card::getNumber), gen -> gen.text().pattern(\"62#d#d#d#d#d#d#d#d#d#d#d#d#d#d\"))\n                .set(field(Card::getExpiryDate), \"12/29\")\n                .create();\n\n        Card.ValidationResult result = card.validate();\n\n        assertTrue(result.valid());\n        assertEquals(PaymentSystem.UNION_PAY, result.paymentSystem());\n    }\n\n    @Test\n    void shouldRejectExpiredCard() {\n        Card card = Instancio.of(Card.class)\n                .generate(field(Card::getNumber), gen -> gen.finance().creditCard().visa())\n                .set(field(Card::getExpiryDate), \"01/20\")\n                .create();\n\n        Card.ValidationResult result = card.validate();\n\n        assertFalse(result.valid());\n        assertEquals(PaymentSystem.VISA, result.paymentSystem());\n    }\n\n    @Test\n    void shouldRejectUnsupportedCardNumber() {\n        Card card = new Card(\"9999000011112222\", \"12/29\");\n\n        Card.ValidationResult result = card.validate();\n\n        assertFalse(result.valid());\n        assertEquals(PaymentSystem.UNKNOWN, result.paymentSystem());\n    }\n}"
+      }
+    },
+    {
+      "id": "create-root-pom",
+      "action": "CREATE",
+      "targetType": "XML_FILE",
+      "filePath": "pom.xml",
+      "payload": {
+        "overwrite": true,
+        "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\"\n         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n\n  <groupId>com.example</groupId>\n  <artifactId>card-service-parent</artifactId>\n  <version>2.0.0</version>\n  <packaging>pom</packaging>\n\n  <name>card-service-parent</name>\n  <description>Parent POM for Card Validation Service</description>\n\n  <modules>\n    <module>application</module>\n  </modules>\n\n  <properties>\n    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>\n    <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>\n    <maven.compiler.release>21</maven.compiler.release>\n    <api.version>v1</api.version>\n    <app.context-path>/api/${api.version}</app.context-path>\n  </properties>\n\n  <dependencyManagement>\n    <dependencies>\n      <dependency>\n        <groupId>org.springframework.boot</groupId>\n        <artifactId>spring-boot-dependencies</artifactId>\n        <version>3.5.16</version>\n        <type>pom</type>\n        <scope>import</scope>\n      </dependency>\n      <dependency>\n        <groupId>org.apache.logging.log4j</groupId>\n        <artifactId>log4j-bom</artifactId>\n        <version>2.24.3</version>\n        <type>pom</type>\n        <scope>import</scope>\n      </dependency>\n      <dependency>\n        <groupId>org.instancio</groupId>\n        <artifactId>instancio-bom</artifactId>\n        <version>5.5.1</version>\n        <type>pom</type>\n        <scope>import</scope>\n      </dependency>\n      <dependency>\n        <groupId>com.example</groupId>\n        <artifactId>card-model</artifactId>\n        <version>1.1.0</version>\n      </dependency>\n      <dependency>\n        <groupId>org.slf4j</groupId>\n        <artifactId>slf4j-api</artifactId>\n        <version>2.0.17</version>\n      </dependency>\n    </dependencies>\n  </dependencyManagement>\n\n  <build>\n    <pluginManagement>\n      <plugins>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-clean-plugin</artifactId>\n          <version>3.4.1</version>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-resources-plugin</artifactId>\n          <version>3.3.1</version>\n          <configuration>\n            <encoding>UTF-8</encoding>\n            <delimiters>\n              <delimiter>@</delimiter>\n            </delimiters>\n            <useDefaultDelimiters>false</useDefaultDelimiters>\n          </configuration>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-compiler-plugin</artifactId>\n          <version>3.14.0</version>\n          <configuration>\n            <release>21</release>\n            <encoding>UTF-8</encoding>\n          </configuration>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-surefire-plugin</artifactId>\n          <version>3.5.3</version>\n          <configuration>\n            <argLine>-Dfile.encoding=UTF-8</argLine>\n          </configuration>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-jar-plugin</artifactId>\n          <version>3.4.2</version>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-install-plugin</artifactId>\n          <version>3.1.4</version>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-deploy-plugin</artifactId>\n          <version>3.1.4</version>\n        </plugin>\n        <plugin>\n          <groupId>org.codehaus.mojo</groupId>\n          <artifactId>versions-maven-plugin</artifactId>\n          <version>2.18.0</version>\n        </plugin>\n        <plugin>\n          <groupId>org.apache.maven.plugins</groupId>\n          <artifactId>maven-enforcer-plugin</artifactId>\n          <version>3.7.0</version>\n        </plugin>\n        <plugin>\n          <groupId>org.springframework.boot</groupId>\n          <artifactId>spring-boot-maven-plugin</artifactId>\n          <version>3.5.16</version>\n        </plugin>\n      </plugins>\n    </pluginManagement>\n\n    <plugins>\n      <plugin>\n        <groupId>org.apache.maven.plugins</groupId>\n        <artifactId>maven-enforcer-plugin</artifactId>\n        <executions>\n          <execution>\n            <id>enforce-no-snapshots</id>\n            <phase>validate</phase>\n            <goals>\n              <goal>enforce</goal>\n            </goals>\n            <configuration>\n              <rules>\n                <requireReleaseDeps>\n                  <message>SNAPSHOT dependencies are not allowed in release builds!</message>\n                  <onlyWhenRelease>false</onlyWhenRelease>\n                </requireReleaseDeps>\n              </rules>\n              <fail>true</fail>\n            </configuration>\n          </execution>\n        </executions>\n      </plugin>\n    </plugins>\n  </build>\n</project>\n"
+      }
+    },
+    {
+      "id": "create-application-pom",
+      "action": "CREATE",
+      "targetType": "XML_FILE",
+      "filePath": "application/pom.xml",
+      "payload": {
+        "overwrite": true,
+        "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\"\n         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n\n  <parent>\n    <groupId>com.example</groupId>\n    <artifactId>card-service-parent</artifactId>\n    <version>2.0.0</version>\n  </parent>\n\n  <artifactId>application</artifactId>\n  <packaging>jar</packaging>\n\n  <dependencies>\n    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>spring-boot-starter-web</artifactId>\n    </dependency>\n    <dependency>\n      <groupId>com.example</groupId>\n      <artifactId>card-model</artifactId>\n    </dependency>\n    <dependency>\n      <groupId>org.slf4j</groupId>\n      <artifactId>slf4j-api</artifactId>\n    </dependency>\n    <dependency>\n      <groupId>org.apache.logging.log4j</groupId>\n      <artifactId>log4j-api</artifactId>\n    </dependency>\n    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>spring-boot-starter-test</artifactId>\n      <scope>test</scope>\n    </dependency>\n    <dependency>\n      <groupId>org.junit.jupiter</groupId>\n      <artifactId>junit-jupiter</artifactId>\n      <scope>test</scope>\n    </dependency>\n    <dependency>\n      <groupId>org.instancio</groupId>\n      <artifactId>instancio-junit</artifactId>\n      <scope>test</scope>\n    </dependency>\n  </dependencies>\n\n  <build>\n    <resources>\n      <resource>\n        <directory>src/main/resources</directory>\n        <filtering>true</filtering>\n      </resource>\n    </resources>\n    <plugins>\n      <plugin>\n        <groupId>org.springframework.boot</groupId>\n        <artifactId>spring-boot-maven-plugin</artifactId>\n        <executions>\n          <execution>\n            <goals>\n              <goal>repackage</goal>\n            </goals>\n          </execution>\n        </executions>\n      </plugin>\n    </plugins>\n  </build>\n</project>\n"
+      }
+    },
+    {
+      "id": "create-wrapper-props",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": ".mvn/wrapper/maven-wrapper.properties",
+      "payload": {
+        "overwrite": true,
+        "content": "wrapperVersion=3.3.4\ndistributionType=only-script\ndistributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.zip\n"
+      }
+    },
+    {
+      "id": "create-settings-xml",
+      "action": "CREATE",
+      "targetType": "XML_FILE",
+      "filePath": "settings.xml",
+      "payload": {
+        "overwrite": true,
+        "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<settings xmlns=\"http://maven.apache.org/SETTINGS/1.0.0\"\n          xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n          xsi:schemaLocation=\"http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd\">\n\n  <servers>\n    <server>\n      <id>private</id>\n      <username>dev-user</username>\n      <password>{COQLCE6DU6GtcS5P=}</password>\n    </server>\n  </servers>\n\n  <profiles>\n    <profile>\n      <id>central-repos</id>\n      <repositories>\n        <repository>\n          <id>central</id>\n          <name>Maven Central</name>\n          <url>https://repo.maven.apache.org/maven2</url>\n          <releases>\n            <enabled>true</enabled>\n          </releases>\n          <snapshots>\n            <enabled>false</enabled>\n          </snapshots>\n        </repository>\n      </repositories>\n      <pluginRepositories>\n        <pluginRepository>\n          <id>central</id>\n          <name>Maven Central Plugins</name>\n          <url>https://repo.maven.apache.org/maven2</url>\n          <releases>\n            <enabled>true</enabled>\n          </releases>\n          <snapshots>\n            <enabled>false</enabled>\n          </snapshots>\n        </pluginRepository>\n      </pluginRepositories>\n    </profile>\n  </profiles>\n\n  <activeProfiles>\n    <activeProfile>central-repos</activeProfile>\n  </activeProfiles>\n</settings>\n"
+      }
+    },
+    {
+      "id": "create-editorconfig",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": ".editorconfig",
+      "payload": {
+        "overwrite": true,
+        "content": "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\nindent_style = space\nindent_size = 4\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n\n[*.java]\nmax_line_length = 120\nij_java_imports_layout = *,|,javax.**,java.**,|,$*\n\n[*.{xml,yml,yaml,json}]\nindent_size = 2\n\n[*.md]\ntrim_trailing_whitespace = false\n"
+      }
+    },
+    {
+      "id": "create-gitignore",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": ".gitignore",
+      "payload": {
+        "overwrite": true,
+        "content": "target/\n**/target/\n.idea/\n*.iml\nsettings-security.xml\n!.run/\n"
+      }
+    },
+    {
+      "id": "create-readme",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "README.md",
+      "payload": {
+        "overwrite": true,
+        "content": "# Card Validation Service\n\nREST-сервис для проверки банковских карт (принадлежность к платёжным системам Visa, MasterCard, МИР, UnionPay и срок действия).\n\n## Технологический стек\n- Java 21 (LTS)\n- Spring Boot 3.5.16 / Spring Web\n- Apache Maven (Maven Wrapper 3.3.4 / Maven 3.9.11)\n- JUnit 5 + Instancio (unit-тестирование)\n\n## Структура проекта\n- `card-model/` — вынесенная библиотека доменной модели (`com.example:card-model`)\n- `application/` — Spring Boot сервис (`service`, `web`)\n\n## Настройка окружения\n1. Установите JDK 21.\n2. При необходимости сгенерируйте локальный master-пароль (`mvn --encrypt-master-password`) в `~/.m2/settings-security.xml` и укажите `settings.xml` в настройках Maven в IntelliJ IDEA.\n3. Включите поддержку `.editorconfig` и автоформатирование при сохранении в IDEA.\n\n## Сборка и запуск\n```bash\n# 1. Сборка и установка библиотеки модели в локальный .m2\n(cd card-model && ./mvnw clean install)\n\n# 2. Сборка и проверка сервиса (включая Enforcer-проверку на отсутствие SNAPSHOT)\n./mvnw clean verify\n\n# 3. Запуск сервиса\n./mvnw -pl application spring-boot:run\n```\n\nПереопределение версии API / context path из командной строки:\n```bash\n./mvnw clean package -Dapi.version=v2\n```\n\n## Отладка HTTP API\nПримеры запросов находятся в `http/card-validation.http`.\nБазовый эндпоинт:\n- `POST http://localhost:8080/api/v1/cards/validate`\n```json\n{\n  \"number\": \"2200123456789012\",\n  \"expiryDate\": \"12/29\"\n}\n```\n\n## Правила версионирования\nПроект использует **SemVer** (`MAJOR.MINOR.PATCH[-SNAPSHOT]`):\n- `PATCH` — обратно совместимые исправления ошибок (hotfix);\n- `MINOR` — новая функциональность без нарушения обратной совместимости;\n- `MAJOR` — несовместимые изменения API/контрактов.\nВ ПРОМ допускаются только релизные версии (без `-SNAPSHOT`), что контролируется `maven-enforcer-plugin`.\n"
+      }
+    },
+    {
+      "id": "create-run-config-app",
+      "action": "CREATE",
+      "targetType": "XML_FILE",
+      "filePath": ".run/CardServiceApplication.run.xml",
+      "payload": {
+        "overwrite": true,
+        "content": "<component name=\"ProjectRunConfigurationManager\">\n  <configuration default=\"false\" name=\"CardServiceApplication\" type=\"Application\" factoryName=\"Application\">\n    <option name=\"MAIN_CLASS_NAME\" value=\"com.example.cardservice.CardServiceApplication\" />\n    <module name=\"application\" />\n    <method v=\"2\">\n      <option name=\"Make\" enabled=\"true\" />\n    </method>\n  </configuration>\n</component>\n"
+      }
+    },
+    {
+      "id": "create-run-config-maven",
+      "action": "CREATE",
+      "targetType": "XML_FILE",
+      "filePath": ".run/MavenCleanVerify.run.xml",
+      "payload": {
+        "overwrite": true,
+        "content": "<component name=\"ProjectRunConfigurationManager\">\n  <configuration default=\"false\" name=\"Maven clean verify\" type=\"MavenRunConfiguration\" factoryName=\"Maven\">\n    <MavenSettings>\n      <option name=\"myGeneralSettings\" />\n      <option name=\"myRunnerSettings\" />\n      <option name=\"myRunnerParameters\">\n        <MavenRunnerParameters>\n          <option name=\"profiles\">\n            <set />\n          </option>\n          <option name=\"goals\">\n            <list>\n              <option value=\"clean\" />\n              <option value=\"verify\" />\n            </list>\n          </option>\n          <option name=\"workingDirPath\" value=\"$PROJECT_DIR$\" />\n        </MavenRunnerParameters>\n      </option>\n    </MavenSettings>\n    <method v=\"2\" />\n  </configuration>\n</component>\n"
+      }
+    },
+    {
+      "id": "create-http-env",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "http/http-client.env.json",
+      "payload": {
+        "overwrite": true,
+        "content": "{\n  \"local\": {\n    \"host\": \"http://localhost:8080\",\n    \"basePath\": \"/api/v1\"\n  }\n}\n"
+      }
+    },
+    {
+      "id": "create-http-requests",
+      "action": "CREATE",
+      "targetType": "TEXT_FILE",
+      "filePath": "http/card-validation.http",
+      "payload": {
+        "overwrite": true,
+        "content": "### Валидная карта МИР\nPOST {{host}}{{basePath}}/cards/validate\nContent-Type: application/json\n\n{\n  \"number\": \"2200123456789012\",\n  \"expiryDate\": \"12/29\"\n}\n\n### Валидная карта Visa\nPOST {{host}}{{basePath}}/cards/validate\nContent-Type: application/json\n\n{\n  \"number\": \"4111111111111111\",\n  \"expiryDate\": \"06/29\"\n}\n\n### Валидная карта MasterCard\nPOST {{host}}{{basePath}}/cards/validate\nContent-Type: application/json\n\n{\n  \"number\": \"5500000000000004\",\n  \"expiryDate\": \"01/29\"\n}\n\n### Валидная карта UnionPay\nPOST {{host}}{{basePath}}/cards/validate\nContent-Type: application/json\n\n{\n  \"number\": \"6221260000000000\",\n  \"expiryDate\": \"09/29\"\n}\n\n### Просроченная карта\nPOST {{host}}{{basePath}}/cards/validate\nContent-Type: application/json\n\n{\n  \"number\": \"4111111111111111\",\n  \"expiryDate\": \"01/20\"\n}\n"
+      }
+    },
+    {
+      "id": "create-spring-boot-app",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "application/src/main/java/com/example/cardservice/CardServiceApplication.java",
+      "payload": {
+        "name": "CardServiceApplication",
+        "overwrite": true,
+        "packageName": "com.example.cardservice",
+        "imports": [
+          "org.springframework.boot.SpringApplication",
+          "org.springframework.boot.autoconfigure.SpringBootApplication"
+        ],
+        "rawCode": "@SpringBootApplication\npublic class CardServiceApplication {\n\n    public static void main(String[] args) {\n        SpringApplication.run(CardServiceApplication.class, args);\n    }\n}"
+      }
+    },
+    {
+      "id": "create-validation-service",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "application/src/main/java/com/example/cardservice/service/CardValidationService.java",
+      "payload": {
+        "name": "CardValidationService",
+        "overwrite": true,
+        "packageName": "com.example.cardservice.service",
+        "imports": [
+          "com.example.cardmodel.Card",
+          "org.slf4j.Logger",
+          "org.slf4j.LoggerFactory",
+          "org.springframework.stereotype.Service"
+        ],
+        "rawCode": "@Service\npublic class CardValidationService {\n\n    private static final Logger log = LoggerFactory.getLogger(CardValidationService.class);\n\n    public Card.ValidationResult validate(Card card) {\n        Card.ValidationResult result = card.validate();\n        log.debug(\"Validated card: paymentSystem={}, valid={}\", result.paymentSystem(), result.valid());\n        return result;\n    }\n}"
+      }
+    },
+    {
+      "id": "create-card-controller",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "application/src/main/java/com/example/cardservice/web/CardController.java",
+      "payload": {
+        "name": "CardController",
+        "overwrite": true,
+        "packageName": "com.example.cardservice.web",
+        "imports": [
+          "com.example.cardmodel.Card",
+          "com.example.cardservice.service.CardValidationService",
+          "org.springframework.web.bind.annotation.PostMapping",
+          "org.springframework.web.bind.annotation.RequestBody",
+          "org.springframework.web.bind.annotation.RequestMapping",
+          "org.springframework.web.bind.annotation.RestController"
+        ],
+        "rawCode": "@RestController\n@RequestMapping(\"/cards\")\npublic class CardController {\n\n    private final CardValidationService validationService;\n\n    public CardController(CardValidationService validationService) {\n        this.validationService = validationService;\n    }\n\n    @PostMapping(\"/validate\")\n    public Card.ValidationResult validate(@RequestBody Card card) {\n        return validationService.validate(card);\n    }\n}"
+      }
+    },
+    {
+      "id": "create-application-properties",
+      "action": "CREATE",
+      "targetType": "PROPERTIES_FILE",
+      "filePath": "application/src/main/resources/application.properties",
+      "payload": {
+        "overwrite": true,
+        "content": "spring.application.name=card-service\nserver.servlet.context-path=@app.context-path@\n"
+      }
+    },
+    {
+      "id": "create-controller-test",
+      "action": "CREATE",
+      "targetType": "JAVA_TYPE",
+      "filePath": "application/src/test/java/com/example/cardservice/web/CardControllerTest.java",
+      "payload": {
+        "name": "CardControllerTest",
+        "overwrite": true,
+        "packageName": "com.example.cardservice.web",
+        "imports": [
+          "org.junit.jupiter.api.Test",
+          "org.springframework.beans.factory.annotation.Autowired",
+          "org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc",
+          "org.springframework.boot.test.context.SpringBootTest",
+          "org.springframework.http.MediaType",
+          "org.springframework.test.web.servlet.MockMvc",
+          {
+            "name": "org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post",
+            "isStatic": true,
+            "wildcard": false
+          },
+          {
+            "name": "org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath",
+            "isStatic": true,
+            "wildcard": false
+          },
+          {
+            "name": "org.springframework.test.web.servlet.result.MockMvcResultMatchers.status",
+            "isStatic": true,
+            "wildcard": false
+          }
+        ],
+        "rawCode": "@SpringBootTest\n@AutoConfigureMockMvc\nclass CardControllerTest {\n\n    @Autowired\n    private MockMvc mockMvc;\n\n    @Test\n    void shouldReturnValidResultForUnionPayCard() throws Exception {\n        mockMvc.perform(post(\"/cards/validate\")\n                        .contentType(MediaType.APPLICATION_JSON)\n                        .content(\"{\\\"number\\\":\\\"6221260000000000\\\",\\\"expiryDate\\\":\\\"12/29\\\"}\"))\n                .andExpect(status().isOk())\n                .andExpect(jsonPath(\"$.valid\").value(true))\n                .andExpect(jsonPath(\"$.paymentSystem\").value(\"UNION_PAY\"));\n    }\n}"
+      }
+    }
+  ]
+}

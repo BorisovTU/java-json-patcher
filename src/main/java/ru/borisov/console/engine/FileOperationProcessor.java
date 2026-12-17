@@ -16,9 +16,6 @@ import java.util.stream.Stream;
 
 public class FileOperationProcessor {
 
-    private static final List<String> JAVA_SOURCE_ROOTS = List.of(
-            "src/main/java", "src/test/java", "src/main/kotlin", "src/test/kotlin", "src", "java");
-
     private record PackageUpdateInfo(boolean changed, String oldFqn, String newFqn) {
     }
 
@@ -55,10 +52,7 @@ public class FileOperationProcessor {
             throw new IllegalArgumentException(op.targetType + " requires payload.destination");
         }
         Path normalizedRoot = projectRoot.toAbsolutePath().normalize();
-        Path destPath = normalizedRoot.resolve(destRaw).normalize();
-        if (!destPath.startsWith(normalizedRoot)) {
-            throw new SecurityException("Path traversal blocked for destination: " + destRaw);
-        }
+        Path destPath = JavaSourcePathResolver.resolveSafePath(normalizedRoot, destRaw, "destination");
 
         boolean overwrite = Boolean.TRUE.equals(ast.asBoolean(payload.get("overwrite")));
         boolean isMove = op.targetType == TargetType.FILE_MOVE;
@@ -138,7 +132,7 @@ public class FileOperationProcessor {
                             String primaryName = cu.getPrimaryType()
                                     .map(TypeDeclaration::getNameAsString)
                                     .orElseGet(() -> cu.getTypes().isEmpty() ? null : cu.getType(0).getNameAsString());
-                            String inferredPkg = inferPackageFromPath(destFile);
+                            String inferredPkg = JavaSourcePathResolver.inferPackageFromFile(destFile);
                             if (inferredPkg != null && !Objects.equals(oldPkg, inferredPkg)) {
                                 if (inferredPkg.isBlank()) {
                                     cu.removePackageDeclaration();
@@ -176,27 +170,5 @@ public class FileOperationProcessor {
         } else {
             workspace.writeString(destFile, content);
         }
-    }
-
-    private String inferPackageFromPath(Path javaFile) {
-        Path parent = javaFile.getParent();
-        if (parent == null) {
-            return null;
-        }
-        String norm = parent.toString().replace('\\', '/');
-        for (String rootMarker : JAVA_SOURCE_ROOTS) {
-            String token = "/" + rootMarker;
-            int idx = norm.lastIndexOf(token);
-            if (idx >= 0) {
-                int after = idx + token.length();
-                if (after == norm.length()) {
-                    return "";
-                }
-                if (norm.charAt(after) == '/') {
-                    return norm.substring(after + 1).replace('/', '.');
-                }
-            }
-        }
-        return null;
     }
 }

@@ -32,6 +32,12 @@ public class JavaPackageInfoProcessor {
     public String apply(
             Path targetFile, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
             throws IOException {
+        return applyResult(targetFile, op, workspace, defaultPreserveFormatting).toLegacyString();
+    }
+
+    public OperationResult applyResult(
+            Path targetFile, ChangeOperation op, ProjectWorkspace workspace, boolean defaultPreserveFormatting)
+            throws IOException {
         Map<String, Object> payload = op.payload != null ? op.payload : Map.of();
         boolean markdownJavadoc = Boolean.TRUE.equals(ast.asBoolean(payload.get("markdownJavadoc")));
 
@@ -47,7 +53,7 @@ public class JavaPackageInfoProcessor {
                 }
                 CompilationUnit cu = new CompilationUnit();
                 for (ImportSpec imp : ast.parseImportSpecs(payload.get("imports"))) {
-                    addImportIfAbsent(cu, imp);
+                    ast.addImportIfAbsent(cu, imp);
                 }
                 cu.setPackageDeclaration(pkg);
                 PackageDeclaration pd = cu.getPackageDeclaration().orElseThrow();
@@ -56,7 +62,7 @@ public class JavaPackageInfoProcessor {
                     ast.applyJavadoc(pd, ast.asString(payload.get("javadoc")), markdownJavadoc);
                 }
                 workspace.writeString(targetFile, formattingSupport.print(cu));
-                yield "CREATED package-info.java: " + op.filePath;
+                yield OperationResult.of("CREATED package-info.java: " + op.filePath);
             }
             case MODIFY -> {
                 if (!workspace.exists(targetFile)) {
@@ -79,14 +85,17 @@ public class JavaPackageInfoProcessor {
 
                 workspace.writeString(targetFile, result.rendered());
                 String msg = "MODIFIED package-info.java: " + op.filePath;
-                yield result.fallbackWarning() == null ? msg : msg + result.fallbackWarning();
+                yield OperationResult.ofWarning(msg, result.fallbackWarning());
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield OperationResult.of("SKIPPED missing package-info.java: " + op.filePath);
+                    }
                     throw new IllegalStateException("package-info.java not found: " + targetFile);
                 }
                 workspace.delete(targetFile);
-                yield "DELETED package-info.java: " + op.filePath;
+                yield OperationResult.of("DELETED package-info.java: " + op.filePath);
             }
         };
     }
@@ -105,7 +114,7 @@ public class JavaPackageInfoProcessor {
         }
 
         for (ImportSpec imp : ast.parseImportSpecs(payload.get("addImports"))) {
-            addImportIfAbsent(cu, imp);
+            ast.addImportIfAbsent(cu, imp);
         }
         List<ImportSpec> rmImports = ast.parseImportSpecs(payload.get("removeImports"));
         if (!rmImports.isEmpty()) {
@@ -127,17 +136,6 @@ public class JavaPackageInfoProcessor {
 
         if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeUnusedImports")))) {
             ast.removeUnusedImports(cu);
-        }
-    }
-
-    private void addImportIfAbsent(CompilationUnit cu, ImportSpec imp) {
-        boolean exists = cu.getImports().stream().anyMatch(i ->
-                i.getNameAsString().equals(imp.name)
-                        && i.isStatic() == imp.isStatic
-                        && i.isAsterisk() == imp.wildcard
-                        && i.isModule() == imp.isModule);
-        if (!exists) {
-            cu.addImport(imp.name, imp.isStatic, imp.wildcard, imp.isModule);
         }
     }
 }

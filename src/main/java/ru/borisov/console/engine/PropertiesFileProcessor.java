@@ -60,6 +60,9 @@ public class PropertiesFileProcessor {
             }
             case DELETE -> {
                 if (!workspace.exists(targetFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield "SKIPPED missing properties file: " + op.filePath;
+                    }
                     throw new IllegalStateException("Properties file not found for deletion: " + targetFile);
                 }
                 workspace.delete(targetFile);
@@ -68,7 +71,7 @@ public class PropertiesFileProcessor {
         };
     }
 
-    private String updatePropertiesPreservingComments(
+    String updatePropertiesPreservingComments(
             String raw, Map<String, String> updates, Set<String> removals) {
         String normalized = raw.replace("\r\n", "\n");
         String[] lines = normalized.split("\n", -1);

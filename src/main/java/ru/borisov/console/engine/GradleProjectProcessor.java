@@ -15,9 +15,11 @@ public class GradleProjectProcessor {
     }
 
     private final AstHelper ast;
+    private final PropertiesFileProcessor propertiesHelper;
 
     public GradleProjectProcessor(AstHelper ast) {
         this.ast = ast;
+        this.propertiesHelper = new PropertiesFileProcessor(ast);
     }
 
     public String apply(Path targetPath, ChangeOperation op, ProjectWorkspace workspace) throws IOException {
@@ -33,6 +35,9 @@ public class GradleProjectProcessor {
             case MODIFY -> modifyGradleProject(buildFile, settingsFile, propsFile, dsl, op.filePath, payload, workspace);
             case DELETE -> {
                 if (!workspace.exists(buildFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield "SKIPPED missing Gradle build file: " + buildFile.getFileName();
+                    }
                     throw new IllegalStateException("Gradle build file not found for deletion: " + buildFile);
                 }
                 workspace.delete(buildFile);
@@ -334,9 +339,10 @@ public class GradleProjectProcessor {
         int[] span = findBlockBraceSpan(content, blockName);
         if (span == null) return content;
         String inside = content.substring(span[0] + 1, span[1]);
+        Pattern exactCoord = Pattern.compile("(?<![\\w.:-])" + Pattern.quote(needle) + "(?![\\w-])");
         StringBuilder filtered = new StringBuilder();
         for (String line : inside.split("\n", -1)) {
-            if (!line.contains(needle)) {
+            if (!exactCoord.matcher(line).find()) {
                 filtered.append(line).append("\n");
             }
         }
@@ -348,41 +354,123 @@ public class GradleProjectProcessor {
     }
 
     private int[] findBlockBraceSpan(String content, String blockName) {
+        // Match top-level block (column 0 or leading whitespace without enclosing braces)
         Pattern p = Pattern.compile("(?m)^[ \\t]*" + Pattern.quote(blockName) + "\\s*\\{");
         Matcher m = p.matcher(content);
-        if (!m.find()) {
-            return null;
-        }
-        int openIdx = m.end() - 1;
-        int depth = 0;
-        for (int i = openIdx; i < content.length(); i++) {
-            char c = content.charAt(i);
-            if (c == '{') depth++;
-            else if (c == '}') {
-                depth--;
-                if (depth == 0) {
-                    return new int[]{openIdx, i};
-                }
+        while (m.find()) {
+            int openIdx = m.end() - 1;
+            if (isInsideCommentOrString(content, openIdx)) {
+                continue;
+            }
+            int closeIdx = findMatchingCloseBrace(content, openIdx);
+            if (closeIdx >= 0) {
+                return new int[]{openIdx, closeIdx};
             }
         }
         return null;
     }
 
-    private void writePropertiesFile(Path propsFile, Map<String, String> updates, ProjectWorkspace workspace) throws IOException {
-        Map<String, String> merged = new LinkedHashMap<>();
-        if (workspace.exists(propsFile)) {
-            for (String line : workspace.readString(propsFile).split("\\R")) {
-                String trimmed = line.trim();
-                if (!trimmed.isEmpty() && !trimmed.startsWith("#") && trimmed.contains("=")) {
-                    int eq = trimmed.indexOf('=');
-                    merged.put(trimmed.substring(0, eq).trim(), trimmed.substring(eq + 1).trim());
+    private int findMatchingCloseBrace(String content, int openIdx) {
+        int depth = 0;
+        int len = content.length();
+        for (int i = openIdx; i < len; i++) {
+            char c = content.charAt(i);
+            // Line comment
+            if (c == '/' && i + 1 < len && content.charAt(i + 1) == '/') {
+                int nl = content.indexOf('\n', i + 2);
+                if (nl < 0) {
+                    return -1;
+                }
+                i = nl;
+                continue;
+            }
+            // Block comment
+            if (c == '/' && i + 1 < len && content.charAt(i + 1) == '*') {
+                int end = content.indexOf("*/", i + 2);
+                if (end < 0) {
+                    return -1;
+                }
+                i = end + 1;
+                continue;
+            }
+            // Triple-quoted strings (Kotlin/Groovy)
+            if ((c == '"' || c == '\'') && i + 2 < len
+                    && content.charAt(i + 1) == c && content.charAt(i + 2) == c) {
+                String delim = String.valueOf(c).repeat(3);
+                int end = content.indexOf(delim, i + 3);
+                if (end < 0) {
+                    return -1;
+                }
+                i = end + 2;
+                continue;
+            }
+            // Single/double quoted strings
+            if (c == '"' || c == '\'') {
+                char quote = c;
+                i++;
+                while (i < len) {
+                    char sc = content.charAt(i);
+                    if (sc == '\\') {
+                        i++;
+                    } else if (sc == quote) {
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return i;
                 }
             }
         }
-        merged.putAll(updates);
-        StringBuilder sb = new StringBuilder();
-        merged.forEach((k, v) -> sb.append(k).append("=").append(v).append("\n"));
-        workspace.writeString(propsFile, sb.toString());
+        return -1;
+    }
+
+    private boolean isInsideCommentOrString(String content, int targetIdx) {
+        int len = Math.min(targetIdx, content.length());
+        for (int i = 0; i < len; i++) {
+            char c = content.charAt(i);
+            if (c == '/' && i + 1 < content.length() && content.charAt(i + 1) == '/') {
+                int nl = content.indexOf('\n', i + 2);
+                if (nl < 0 || nl >= targetIdx) {
+                    return true;
+                }
+                i = nl;
+            } else if (c == '/' && i + 1 < content.length() && content.charAt(i + 1) == '*') {
+                int end = content.indexOf("*/", i + 2);
+                if (end < 0 || end + 1 >= targetIdx) {
+                    return true;
+                }
+                i = end + 1;
+            } else if (c == '"' || c == '\'') {
+                char quote = c;
+                i++;
+                while (i < content.length()) {
+                    char sc = content.charAt(i);
+                    if (sc == '\\') {
+                        i++;
+                    } else if (sc == quote) {
+                        break;
+                    }
+                    i++;
+                }
+                if (i >= targetIdx) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void writePropertiesFile(Path propsFile, Map<String, String> updates, ProjectWorkspace workspace) throws IOException {
+        String existing = workspace.exists(propsFile) ? workspace.readString(propsFile) : "";
+        String updated = propertiesHelper.updatePropertiesPreservingComments(existing, updates, Set.of());
+        workspace.writeString(propsFile, updated);
     }
 
     private GradleDsl resolveDsl(Path targetPath, Map<String, Object> payload) {

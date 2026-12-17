@@ -163,12 +163,7 @@ public final class SymbolSolverSupport {
 
         if (projectRoot != null) {
             Path normRoot = projectRoot.toAbsolutePath().normalize();
-            for (String rel : COMPILED_CLASSES_SUBDIRS) {
-                Path candidate = normRoot.resolve(rel).normalize();
-                if (Files.isDirectory(candidate)) {
-                    classDirs.add(candidate);
-                }
-            }
+            discoverCompiledClassDirs(normRoot, classDirs);
         }
 
         if (classpathEntries != null) {
@@ -274,6 +269,34 @@ public final class SymbolSolverSupport {
             }
         }
         return false;
+    }
+
+    private static void discoverCompiledClassDirs(Path projectRoot, Set<Path> classDirs) {
+        for (String rel : COMPILED_CLASSES_SUBDIRS) {
+            Path candidate = projectRoot.resolve(rel).normalize();
+            if (Files.isDirectory(candidate)) {
+                classDirs.add(candidate);
+            }
+        }
+        // Discover multi-module Maven/Gradle compiled output directories (depth <= 4)
+        if (!Files.isDirectory(projectRoot)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(projectRoot, 5)) {
+            walk.filter(Files::isDirectory).forEach(dir -> {
+                String norm = dir.toString().replace('\\', '/');
+                if (norm.contains("/.git/") || norm.contains("/.idea/") || norm.contains("/node_modules/")) {
+                    return;
+                }
+                for (String suffix : COMPILED_CLASSES_SUBDIRS) {
+                    if (norm.endsWith("/" + suffix)) {
+                        classDirs.add(dir.toAbsolutePath().normalize());
+                        return;
+                    }
+                }
+            });
+        } catch (IOException ignored) {
+        }
     }
 
     private static boolean isIgnoredPath(String norm) {

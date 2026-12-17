@@ -4,20 +4,9 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
-import org.xml.sax.InputSource;
 import ru.borisov.console.model.PatchModels.*;
 
-import javax.xml.XMLConstants;
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.transform.OutputKeys;
-import javax.xml.transform.Transformer;
-import javax.xml.transform.TransformerFactory;
-import javax.xml.transform.dom.DOMSource;
-import javax.xml.transform.stream.StreamResult;
 import java.io.IOException;
-import java.io.StringReader;
-import java.io.StringWriter;
 import java.nio.file.Path;
 import java.util.*;
 
@@ -40,6 +29,9 @@ public class MavenProjectProcessor {
             case MODIFY -> modifyMavenProject(pomFile, op.filePath, payload, workspace);
             case DELETE -> {
                 if (!workspace.exists(pomFile)) {
+                    if (Boolean.TRUE.equals(ast.asBoolean(payload.get("ifExists")))) {
+                        yield "SKIPPED missing Maven pom.xml: " + pomFile.getFileName();
+                    }
                     throw new IllegalStateException("pom.xml not found for deletion: " + pomFile);
                 }
                 workspace.delete(pomFile);
@@ -185,7 +177,21 @@ public class MavenProjectProcessor {
         Document doc = parseDocument(xml);
         Element project = doc.getDocumentElement();
 
-        for (String tag : List.of("version", "packaging", "name", "description")) {
+        if (Boolean.TRUE.equals(ast.asBoolean(payload.get("removeParent")))) {
+            removeDirectChild(project, "parent");
+        } else if (payload.containsKey("parent")) {
+            removeDirectChild(project, "parent");
+            MavenParentSpec parent = ast.convertPayload(asMap(payload.get("parent")), MavenParentSpec.class);
+            Element parentEl = appendElement(doc, project, "parent");
+            appendText(doc, parentEl, "groupId", parent.groupId);
+            appendText(doc, parentEl, "artifactId", parent.artifactId);
+            appendText(doc, parentEl, "version", parent.version);
+            if (parent.relativePath != null) {
+                appendText(doc, parentEl, "relativePath", parent.relativePath);
+            }
+        }
+
+        for (String tag : List.of("groupId", "version", "packaging", "name", "description")) {
             if (payload.containsKey(tag)) {
                 setOrReplaceDirectChildText(doc, project, tag, ast.asString(payload.get(tag)));
             }
@@ -215,14 +221,40 @@ public class MavenProjectProcessor {
             }
         }
 
+        // Repositories
+        if (payload.containsKey("addRepositories") || payload.containsKey("removeRepositories")) {
+            Element reposEl = getOrCreateChild(doc, project, "repositories");
+            Set<String> rmRepoIds = new HashSet<>(ast.asStringList(payload.get("removeRepositories")));
+            if (!rmRepoIds.isEmpty()) {
+                removeChildrenWhere(reposEl, "repository", el -> rmRepoIds.contains(childText(el, "id")));
+            }
+            for (MavenRepositorySpec repo : ast.convertList(payload.get("addRepositories"), MavenRepositorySpec.class)) {
+                removeChildrenWhere(reposEl, "repository", el -> Objects.equals(childText(el, "id"), repo.id));
+                appendRepository(doc, reposEl, repo);
+            }
+        }
+
+        // DependencyManagement
+        if (payload.containsKey("addDependencyManagement") || payload.containsKey("removeDependencyManagement")) {
+            Element dmEl = getOrCreateChild(doc, project, "dependencyManagement");
+            Element depsEl = getOrCreateChild(doc, dmEl, "dependencies");
+            for (MavenDependencySpec rm : ast.convertList(payload.get("removeDependencyManagement"), MavenDependencySpec.class)) {
+                removeDependency(depsEl, rm);
+            }
+            for (MavenDependencySpec add : ast.convertList(payload.get("addDependencyManagement"), MavenDependencySpec.class)) {
+                removeDependency(depsEl, add);
+                appendDependency(doc, depsEl, add);
+            }
+        }
+
         // Dependencies
         if (payload.containsKey("addDependencies") || payload.containsKey("removeDependencies")) {
             Element depsEl = getOrCreateChild(doc, project, "dependencies");
             for (MavenDependencySpec rm : ast.convertList(payload.get("removeDependencies"), MavenDependencySpec.class)) {
-                removeDependency(depsEl, rm.groupId, rm.artifactId);
+                removeDependency(depsEl, rm);
             }
             for (MavenDependencySpec add : ast.convertList(payload.get("addDependencies"), MavenDependencySpec.class)) {
-                removeDependency(depsEl, add.groupId, add.artifactId);
+                removeDependency(depsEl, add);
                 appendDependency(doc, depsEl, add);
             }
         }
@@ -329,10 +361,27 @@ public class MavenProjectProcessor {
         }
     }
 
-    private void removeDependency(Element depsEl, String groupId, String artifactId) {
-        removeChildrenWhere(depsEl, "dependency", el ->
-                Objects.equals(childText(el, "groupId"), groupId)
-                        && Objects.equals(childText(el, "artifactId"), artifactId));
+    private void removeDependency(Element depsEl, MavenDependencySpec spec) {
+        String targetClassifier = normalizeOptional(spec.classifier);
+        String targetType = normalizeMavenType(spec.type);
+        removeChildrenWhere(depsEl, "dependency", el -> {
+            if (!Objects.equals(childText(el, "groupId"), spec.groupId)
+                    || !Objects.equals(childText(el, "artifactId"), spec.artifactId)) {
+                return false;
+            }
+            String actualClassifier = normalizeOptional(childText(el, "classifier"));
+            String actualType = normalizeMavenType(childText(el, "type"));
+            return Objects.equals(actualClassifier, targetClassifier)
+                    && Objects.equals(actualType, targetType);
+        });
+    }
+
+    private String normalizeOptional(String s) {
+        return (s == null || s.isBlank()) ? null : s.trim();
+    }
+
+    private String normalizeMavenType(String type) {
+        return (type == null || type.isBlank()) ? "jar" : type.trim();
     }
 
     private void removePlugin(Element pluginsEl, String groupId, String artifactId) {
@@ -347,55 +396,15 @@ public class MavenProjectProcessor {
     }
 
     private Document newDocument() {
-        try {
-            DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
-            f.setNamespaceAware(true);
-            f.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-            return f.newDocumentBuilder().newDocument();
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to create XML document", e);
-        }
+        return XmlSupport.newDocument(true);
     }
 
     private Document parseDocument(String xml) {
-        try {
-            DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
-            f.setNamespaceAware(true);
-            f.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-            DocumentBuilder builder = f.newDocumentBuilder();
-            return builder.parse(new InputSource(new StringReader(xml)));
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Failed to parse XML: " + e.getMessage(), e);
-        }
+        return XmlSupport.parseXml(xml, true);
     }
 
     private String toXmlString(Document doc) {
-        try {
-            doc.setXmlStandalone(true);
-            stripBlankTextNodes(doc.getDocumentElement());
-            TransformerFactory tf = TransformerFactory.newInstance();
-            Transformer t = tf.newTransformer();
-            t.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
-            t.setOutputProperty(OutputKeys.INDENT, "yes");
-            t.setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "4");
-            StringWriter sw = new StringWriter();
-            t.transform(new DOMSource(doc), new StreamResult(sw));
-            return sw.toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to serialize XML", e);
-        }
-    }
-
-    private void stripBlankTextNodes(Element el) {
-        NodeList children = el.getChildNodes();
-        for (int i = children.getLength() - 1; i >= 0; i--) {
-            Node child = children.item(i);
-            if (child.getNodeType() == Node.TEXT_NODE && child.getTextContent().trim().isEmpty()) {
-                el.removeChild(child);
-            } else if (child.getNodeType() == Node.ELEMENT_NODE) {
-                stripBlankTextNodes((Element) child);
-            }
-        }
+        return XmlSupport.toXml(doc);
     }
 
     private Element appendElement(Document doc, Element parent, String tag) {
